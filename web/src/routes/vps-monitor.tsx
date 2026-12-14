@@ -66,12 +66,14 @@ import {
   useCreateVPSMonitorSubscription,
   useUpdateVPSSubscription,
   useVPSModels,
+  useVPSStock,
   type VPSModel,
   useVPSMonitorHistory,
   type VPSSubscription,
 } from "@/hooks/use-vps-monitor";
 import { useNotifyGate } from "@/hooks/use-notify-channels";
-import { splitList } from "@/lib/split-list";
+import { MonitorDatacenterPicker, resetDatacenterScope } from "@/components/common/MonitorDatacenterPicker";
+import { imageFamily, isLocalZone, vpsMonitorDcs } from "@/lib/monitor-datacenters";
 
 /** VPS 补货通知 */
 export const Route = createFileRoute("/vps-monitor")({
@@ -407,6 +409,7 @@ function VPSRow({
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <span className="font-semibold text-[13px] truncate">{modelLabel(sub.planCode)}</span>
             <Chip tone="default">{sub.ovhSubsidiary}</Chip>
+            {isLocalZone(sub.planCode) && <Chip tone="warning">{t("vpsMonitor.dialog.localZone")}</Chip>}
             {sub.retired && (
               <Chip tone="danger" title={t("vpsMonitor.row.retiredTitle")}>
                 {t("vpsMonitor.row.retired")}
@@ -539,6 +542,7 @@ function VPSHistoryPanel({ id }: { id: string }) {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium">{e.datacenter}</span>
+                  {e.os && <Chip tone="info">{e.os}</Chip>}
                   <Chip tone={e.changeType === "available" ? "success" : "danger"}>
                     {e.changeType === "available"
                       ? t("vpsMonitor.history.available")
@@ -579,14 +583,15 @@ function AddVPSDialog({
   const [notifyBlocked, notifyReason, notifyChecking] = useNotifyGate();
   const [vpsModel, setVpsModel] = useState("");
   const [ovhSubsidiary, setOvhSubsidiary] = useState("");
-  const [datacenters, setDatacenters] = useState("");
+  // [] 表示监控全部。原来限定过机房时，换型号/站点必须重新确认范围，不能默认扩大自动下单范围。
+  const [datacenters, setDatacenters] = useState<string[] | null>([]);
   const [monitorLinux, setMonitorLinux] = useState(true);
-  const [monitorWindows, setMonitorWindows] = useState(true);
+  const [monitorWindows, setMonitorWindows] = useState(false);
   const [notifyAvailable, setNotifyAvailable] = useState(true);
   const [notifyUnavailable, setNotifyUnavailable] = useState(false);
   const [autoOrder, setAutoOrder] = useState(false);
   const [quantity, setQuantity] = useState(1);
-  // 空 = 用 OVH 默认镜像。VPS 的系统是下单时就要定的配置项,不是买完再装
+  // 空 = 从购物车允许的 Linux 镜像中选择。
   const [os, setOs] = useState("");
   // 默认不自动付款:自动扣钱必须显式打开
   const [autoPay, setAutoPay] = useState(false);
@@ -617,9 +622,9 @@ function AddVPSDialog({
   const reset = () => {
     setVpsModel(modelList[0]?.planCode || "");
     setOvhSubsidiary(defaultSubsidiaryForEndpoint(activeAcc?.endpoint));
-    setDatacenters("");
+    setDatacenters([]);
     setMonitorLinux(true);
-    setMonitorWindows(true);
+    setMonitorWindows(false);
     setNotifyAvailable(true);
     setNotifyUnavailable(false);
     setAutoOrder(false);
@@ -635,7 +640,7 @@ function AddVPSDialog({
     if (editing) {
       setVpsModel(editing.planCode);
       setOvhSubsidiary(editing.ovhSubsidiary);
-      setDatacenters((editing.datacenters || []).join(", "));
+      setDatacenters([...new Set((editing.datacenters ?? []).map((dc) => dc.trim().toUpperCase()).filter(Boolean))]);
       setMonitorLinux(editing.monitorLinux);
       setMonitorWindows(editing.monitorWindows);
       setNotifyAvailable(editing.notifyAvailable);
@@ -644,7 +649,7 @@ function AddVPSDialog({
       setQuantity(editing.quantity && editing.quantity > 0 ? editing.quantity : 1);
       setOs(editing.os || "");
       setAutoPay(!!editing.autoPay);
-        setDuration(editing.duration || "P1M");
+      setDuration(editing.duration || "P1M");
     } else {
       reset();
     }
@@ -655,11 +660,25 @@ function AddVPSDialog({
   // (换了子公司,或兜底列表被真目录替换)。留着一个买不到的型号,
   // 用户要到下单那一刻才知道。
   const selected = modelList.find((m) => m.planCode === vpsModel);
+  const localZone = isLocalZone(vpsModel);
+  const standardPlan = localZone && modelList.find((m) => m.planCode === vpsModel.replace(/\.LZ/i, ""));
+  const chooseModel = (code: string) => {
+    setVpsModel(code);
+    setDatacenters(resetDatacenterScope);
+  };
+  const image = autoOrder ? os : "";
+  const orderSystem = imageFamily(image);
+  const monitoredSystems = (["Linux", "Windows"] as const).filter((system) => system === "Linux" ? monitorLinux : monitorWindows);
+  const osError = !monitoredSystems.length ? t("vpsMonitor.dialog.osRequired")
+    : autoOrder && !monitoredSystems.includes(orderSystem) ? t("vpsMonitor.dialog.osMismatch", { system: orderSystem }) : "";
+  const stock = useVPSStock(open, vpsModel, ovhSubsidiary, autoOrder ? autoOrderAccountId : "", image);
+  const dcOptions = vpsMonitorDcs(selected?.datacenters, stock.isError ? [] : stock.data ?? [], monitorLinux, monitorWindows, image);
   useEffect(() => {
     if (!open || isEdit) return;
     if (!modelList.length) return;
     if (!modelList.some((m) => m.planCode === vpsModel)) {
       setVpsModel(modelList[0].planCode);
+      setDatacenters(resetDatacenterScope);
     }
   }, [open, isEdit, modelList, vpsModel]);
 
@@ -671,8 +690,15 @@ function AddVPSDialog({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const dcs = splitList(datacenters);
 
+    if (osError) {
+      toast.error(osError);
+      return;
+    }
+    if (datacenters === null) {
+      toast.error(t("monitor.dialog.dcReselect"));
+      return;
+    }
     if (autoOrder && !autoOrderAccountId) {
       // 读失败和"真的没账户"要给不同的话:前者该重试,后者该去加账户
       toast.error(
@@ -686,14 +712,14 @@ function AddVPSDialog({
     const payload = {
       planCode: vpsModel,
       ovhSubsidiary,
-      datacenters: dcs,
+      datacenters,
       monitorLinux,
       monitorWindows,
       notifyAvailable,
       notifyUnavailable,
       autoOrder,
       quantity: autoOrder ? quantity : undefined,
-      os: autoOrder ? os : "",
+      os: image,
       autoOrderAccountId: autoOrder ? autoOrderAccountId : "",
       autoPay: autoOrder ? autoPay : false,
       duration,
@@ -752,7 +778,11 @@ function AddVPSDialog({
               <label className="block text-xs font-medium text-muted-foreground mb-1.5">
                 {t("vpsMonitor.dialog.modelLabel")} <span className="text-destructive">*</span>
               </label>
-              <Select value={vpsModel} onValueChange={setVpsModel} disabled={isEdit}>
+              <Select
+                value={vpsModel}
+                disabled={isEdit}
+                onValueChange={chooseModel}
+              >
                 <SelectTrigger>
                   <SelectValue
                     placeholder={
@@ -760,18 +790,26 @@ function AddVPSDialog({
                         ? t("vpsMonitor.dialog.modelLoading")
                         : t("vpsMonitor.dialog.modelPlaceholder")
                     }
-                  />
+                  >
+                    {vpsModel && `${selected?.name ?? vpsModel} · ${t(localZone ? "vpsMonitor.dialog.localZone" : "vpsMonitor.dialog.standard")}`}
+                  </SelectValue>
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="max-w-[92vw]">
                   {modelList.map((m) => (
                     <SelectItem key={m.planCode} value={m.planCode}>
-                      {m.name}
-                      {m.location ? ` · ${m.location}` : ""}
-                      {m.price ? ` · ${t("vpsMonitor.dialog.modelPerMonth", { price: m.price })}` : ""}
+                      <span className="block font-medium">
+                        {m.name} · {t(isLocalZone(m.planCode) ? "vpsMonitor.dialog.localZone" : "vpsMonitor.dialog.standard")}
+                        {m.planCode.endsWith("-eu") ? ` · ${t("vpsMonitor.dialog.euVariant")}`
+                          : m.planCode.endsWith("-ca") ? ` · ${t("vpsMonitor.dialog.caVariant")}` : ""}
+                      </span>
+                      <span className="block font-mono text-[11px] text-muted-foreground">
+                        {m.planCode}{m.price ? ` · ${t("vpsMonitor.dialog.modelPerMonth", { price: m.price })}` : ""}
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              <div className="mt-1 break-all font-mono text-[11px]">{vpsModel}</div>
               <p className="text-[11px] text-muted-foreground mt-1">
                 {models.isError
                   ? t("vpsMonitor.dialog.catalogError")
@@ -782,7 +820,13 @@ function AddVPSDialog({
               <label className="block text-xs font-medium text-muted-foreground mb-1.5">
                 {t("vpsMonitor.dialog.subsidiaryLabel")}
               </label>
-              <Select value={ovhSubsidiary} onValueChange={setOvhSubsidiary}>
+              <Select
+                value={ovhSubsidiary}
+                onValueChange={(sub) => {
+                  setOvhSubsidiary(sub);
+                  setDatacenters(resetDatacenterScope);
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -803,26 +847,16 @@ function AddVPSDialog({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-              {t("vpsMonitor.dialog.dcLabel")}
-            </label>
-            <Input
-              value={datacenters}
-              onChange={(e) => setDatacenters(e.target.value)}
-              placeholder={t("vpsMonitor.dialog.dcPlaceholder")}
-            />
-            {selected?.datacenters?.length ? (
-              <p className="text-[11px] text-muted-foreground mt-1 break-all">
-                {t("vpsMonitor.dialog.dcAvailable", {
-                  name: selected.name,
-                  sub: ovhSubsidiary,
-                  dcs: selected.datacenters.join(t("vpsMonitor.dialog.dcSep")),
-                })}
-              </p>
-            ) : null}
-          </div>
-
+          {localZone && (
+            <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+              {t("vpsMonitor.dialog.localZoneHint")}{" "}
+              {standardPlan && (isEdit
+                ? t("vpsMonitor.dialog.newStandard", { code: standardPlan.planCode })
+                : <button type="button" className="font-medium underline underline-offset-2" onClick={() => chooseModel(standardPlan.planCode)}>
+                    {t("vpsMonitor.dialog.switchStandard", { code: standardPlan.planCode })}
+                  </button>)}
+            </p>
+          )}
           <div>
             <p className="text-xs font-medium text-muted-foreground mb-2">
               {t("vpsMonitor.dialog.osLabel")}
@@ -843,6 +877,23 @@ function AddVPSDialog({
                 <span className="text-sm">Windows</span>
               </label>
             </div>
+            {osError && <p role="alert" className="mt-1 text-xs text-destructive">{osError}</p>}
+          </div>
+
+          <div>
+            <MonitorDatacenterPicker
+              options={dcOptions}
+              value={datacenters}
+              monitoredSystems={monitoredSystems}
+              onChange={setDatacenters}
+              loading={stock.isFetching || (models.isFetching && !dcOptions.length)}
+              failed={stock.isError}
+              onRetry={() => {
+                stock.refetch();
+                if (!selected?.datacenters?.length) models.refetch();
+              }}
+            />
+            <p className="mt-1 text-[11px] text-muted-foreground">{t("vpsMonitor.dialog.stockByOS")}</p>
           </div>
 
           <div>
@@ -962,7 +1013,7 @@ function AddVPSDialog({
                   </SelectContent>
                 </Select>
                 <p className="text-[11px] text-muted-foreground mt-1">
-                  {t("vpsMonitor.dialog.osHint")}
+                  {t("vpsMonitor.dialog.osHint", { system: orderSystem })}
                 </p>
                 <AutoPayOption
                   className="mt-2.5"
@@ -989,18 +1040,18 @@ function AddVPSDialog({
             </Button>
             <Button
               type="submit"
-              disabled={create.isPending || notifyBlocked || notifyChecking}
+              disabled={!!osError || datacenters === null || create.isPending || update.isPending || notifyBlocked || notifyChecking}
               title={
                 notifyBlocked
                   ? notifyReason || t("vpsMonitor.dialog.blockedTitle")
                   : undefined
               }
             >
-              {create.isPending
+              {create.isPending || update.isPending
                 ? t("vpsMonitor.dialog.submitting")
                 : notifyChecking
                   ? t("vpsMonitor.dialog.checking")
-                  : t("vpsMonitor.dialog.confirmAdd")}
+                  : isEdit ? t("common.save") : t("vpsMonitor.dialog.confirmAdd")}
             </Button>
           </DialogFooter>
         </form>

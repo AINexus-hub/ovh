@@ -178,51 +178,22 @@ func bodySnippet(b []byte) string {
 //
 // 还有一个坑:US 站点**不**校验 ovhSubsidiary —— 传 IE/FR 一样 200,返回的却是美国机房。
 // 串区在美区不会报错,只能在本地先用 ovh.KnownSubsidiary / SubsidiaryRegion 兜住。
-// pickOSStatus 按订阅勾选的系统挑库存字段。
-//
-// 两个都勾(或都不勾)时用通用 status;只勾一个时读对应的 linuxStatus / windowsStatus。
-// 字段缺失时回落到 status —— 宁可按通用库存报,也不要因为字段没有就当成无货,
-// 那会让监控静默失效。
 // vpsStockAvailable 白名单:vps.order.rule.DatacenterStatusEnum 三区一致 =
 // [available, out-of-stock, out-of-stock-preorder-allowed],只有 available 能下单。
 // 用白名单而不是排除法 —— OVH 加新取值时,未知值一律按"无货"处理才安全。
 func vpsStockAvailable(status string) bool { return status == "available" }
 
-func pickOSStatus(dc map[string]interface{}, linux, windows bool) string {
-	get := func(k string) string {
-		v, _ := dc[k].(string)
-		return v
-	}
-	general := get("status")
-	switch {
-	case linux && !windows:
-		if s := get("linuxStatus"); s != "" {
-			return s
-		}
-	case windows && !linux:
-		if s := get("windowsStatus"); s != "" {
-			return s
-		}
-	}
-	return general
-}
-
 // CheckVPSDCAvailability 查某机型在某子公司的各机房库存。
-// osFilter 非空时作为 os query 参数带给 OVH(订阅里选的安装系统)。
 func CheckVPSDCAvailability(state *app.State, planCode, ovhSubsidiary string) (map[string]interface{}, error) {
-	return checkVPSDCAvailabilityOS(state, planCode, ovhSubsidiary, "", "")
+	return CheckVPSDCAvailabilityContext(context.Background(), state, planCode, ovhSubsidiary, "", "")
 }
 
-// accountID 决定这次查询从哪个出口发出去。
+var fetchSubscriptionAvailability = CheckVPSDCAvailabilityContext
+
+// CheckVPSDCAvailabilityContext 让订阅预览和监控轮询使用相同的套餐、镜像和账户出口。
 // VPS 的可用性轮询是每轮都打的高频路径 —— 不跟着账户的代理走的话,
 // 即便每个账户都配了代理,这些请求仍然从本机真实 IP 发出,出口隔离漏了一半。
-func checkVPSDCAvailabilityOS(state *app.State, planCode, ovhSubsidiary, osFilter, accountID string) (map[string]interface{}, error) {
-	return checkVPSDCAvailabilityContext(context.Background(), state, planCode, ovhSubsidiary, osFilter, accountID)
-}
-
-var fetchSubscriptionAvailability = checkVPSDCAvailabilityContext
-
-func checkVPSDCAvailabilityContext(ctx context.Context, state *app.State, planCode, ovhSubsidiary, osFilter, accountID string) (map[string]interface{}, error) {
+func CheckVPSDCAvailabilityContext(ctx context.Context, state *app.State, planCode, ovhSubsidiary, osFilter, accountID string) (map[string]interface{}, error) {
 	sub := NormalizeSubsidiary(ovhSubsidiary)
 	planCode = strings.TrimSpace(planCode)
 	if sub == "" {
@@ -377,6 +348,9 @@ var vpsModelMap = map[string]string{
 // 美区目录的套餐码带 -eu / -ca 后缀(vps-2025-model1-eu = 美国账户买欧洲机房),
 // 直接查表查不到,美区订阅的通知就只能显示裸 planCode。
 func vpsPlanDisplay(planCode string) string {
+	if strings.Contains(strings.ToUpper(planCode), ".LZ") {
+		return planCode + "（Local Zone 本地区域，非标准机房）"
+	}
 	if name, ok := vpsModelMap[planCode]; ok {
 		return name
 	}
@@ -400,16 +374,12 @@ var statusMap = map[string]string{
 
 // 必须带上子公司:同一个 planCode 在 EU / US / CA 三个站点是三份互不相干的库存,
 // 不写子公司的话,同时监控 IE 和 US 的用户收到的两条通知长得一模一样,分不清该去哪买。
-func SendSummaryNotification(state *app.State, planCode, ovhSubsidiary string, dcs []map[string]interface{}, changeType string) bool {
-	cfg := state.Config.Get()
+func sendSummaryNotification(state *app.State, subscription *types.VPSSubscription, ovhSubsidiary string, dcs []stockEvent, changeType string) bool {
+	planCode := subscription.PlanCode
 	if len(dcs) == 0 {
 		return false
 	}
-	// 通道判定交给 notify.Broadcast(TG + Webhook 至少一条):
-	// 以前 TG 未配就整体早退 —— webhook-only 用户服务器通知正常、
-	// VPS 补货/下架一条都收不到,而且循环照跑(AnyAvailable 只看"已配置"),
-	// 监控白跑无通知无报错
-	_ = cfg
+	now := time.Now()
 	planDisplay := vpsPlanDisplay(planCode)
 	var emoji, title string
 	switch changeType {
@@ -426,27 +396,34 @@ func SendSummaryNotification(state *app.State, planCode, ovhSubsidiary string, d
 	if sub := NormalizeSubsidiary(ovhSubsidiary); sub != "" {
 		sb.WriteString("子公司: " + sub + " / " + RegionLabel(ovh.SubsidiaryRegion(sub)) + "\n")
 	}
-	sb.WriteString("时间: " + time.Now().Format("2006-01-02 15:04:05") + "\n\n")
+	sb.WriteString("时间: " + now.Format("2006-01-02 15:04:05") + "\n\n")
 	for idx, dc := range dcs {
-		st, _ := dc["status"].(string)
+		st := dc.status
 		statusCN, ok := statusMap[st]
 		if !ok {
 			statusCN = st
 		}
-		name, _ := dc["name"].(string)
-		code, _ := dc["code"].(string)
-		sb.WriteString(fmt.Sprintf("%d. %s (%s)\n   状态: %s", idx+1, name, code, statusCN))
-		if days, ok := numconv.ToInt64(dc["days"]); ok && days > 0 {
-			sb.WriteString(fmt.Sprintf(" | 预计交付: %d天", days))
+		if dc.family != "" {
+			statusCN = dc.family + " · " + statusCN
+		}
+		sb.WriteString(fmt.Sprintf("%d. %s (%s)\n   状态: %s", idx+1, dc.stock.Name, dc.stock.Code, statusCN))
+		if dc.stock.Days > 0 {
+			sb.WriteString(fmt.Sprintf(" | 预计交付: %d天", dc.stock.Days))
 		}
 		sb.WriteString("\n")
 	}
 	if changeType == "available" {
 		sb.WriteString("\n💡 快去抢购吧！")
 	}
-	result := notify.Broadcast(state, sb.String(), nil) > 0
+	summary := stockSummary(subscription, dcs)
+	if summary != nil {
+		summary.Kind = changeType
+		summary.Subsidiary = NormalizeSubsidiary(ovhSubsidiary)
+		summary.Time = now.Format(time.RFC3339)
+	}
+	result := notify.BroadcastVPSStock(state, sb.String(), summary) > 0
 	if result {
-		state.Logger.Info(fmt.Sprintf("✅ VPS汇总通知发送成功: %s (%d个机房)", planCode, len(dcs)), "vps_monitor")
+		state.Logger.Info(fmt.Sprintf("✅ VPS汇总通知发送成功: %s (%d条状态)", planCode, len(dcs)), "vps_monitor")
 	} else {
 		state.Logger.Warn(fmt.Sprintf("⚠️ VPS汇总通知发送失败: %s", planCode), "vps_monitor")
 	}
@@ -564,13 +541,9 @@ func checkSubscription(ctx context.Context, state *app.State, gen int64, sub *ty
 	if sub.LastStatus == nil {
 		sub.LastStatus = map[string]string{}
 	}
-	lastStatus := sub.LastStatus
 	monitoredDCs := sub.Datacenters
-
-	initialAvailable := []map[string]interface{}{}
-	newAvailable := []map[string]interface{}{}
-	newUnavailable := []map[string]interface{}{}
-	isFirstCheckOverall := len(lastStatus) == 0
+	var changes stockChanges
+	isFirstCheckOverall := len(sub.LastStatus) == 0
 	// 勾了机房却一个都没匹配上 = 这条订阅永远不会响。
 	// 不报出来的话它和"这些机房目前无货"表现完全一样:
 	// 界面正常、日志干净、就是永远不动。
@@ -589,12 +562,6 @@ func checkSubscription(ctx context.Context, state *app.State, gen int64, sub *ty
 		if code == "" {
 			continue
 		}
-		// 按订阅勾选的系统取对应字段。schema 的 vps.order.rule.Datacenter
-		// 有 status / linuxStatus / windowsStatus 三个,三区都有 ——
-		// 以前只读 status,导致界面上的「监控系统」勾选框完全是摆设:
-		// 只勾 Windows 的用户在 Linux 有货时照样收到补货通知,
-		// 开了自动下单还会白跑一整条建车链路,到 checkout 才失败。
-		currentStatus := pickOSStatus(dc, sub.MonitorLinux, sub.MonitorWindows)
 		daysI64, _ := numconv.ToInt64(dc["daysBeforeDelivery"])
 		days := int(daysI64)
 
@@ -618,66 +585,7 @@ func checkSubscription(ctx context.Context, state *app.State, gen int64, sub *ty
 			}
 		}
 		matchedDC = true
-		oldStatus, hasOld := lastStatus[code]
-		if !hasOld && name != code {
-			oldStatus, hasOld = lastStatus[name]
-		}
-		if !hasOld {
-			initialAvailable = append(initialAvailable, map[string]interface{}{
-				"name":   name,
-				"code":   code,
-				"status": currentStatus,
-				"days":   days,
-			})
-			if vpsStockAvailable(currentStatus) {
-				sub.History = append(sub.History, map[string]interface{}{
-					"timestamp":      time.Now().Format(time.RFC3339Nano),
-					"datacenter":     name,
-					"datacenterCode": code,
-					"status":         currentStatus,
-					"changeType":     "available",
-					"oldStatus":      nil,
-				})
-			}
-		} else {
-			// 白名单判据,和独服的 ovh.IsAvailableForOrder 同口径。
-			// 以前用排除法列举 out-of-stock*,OVH 若新增一个"买不了"的取值
-			// (独服那边就有 comingSoon),会被判成有货 → 误报 + 误下单。
-			wasUnavail := !vpsStockAvailable(oldStatus)
-			isUnavail := !vpsStockAvailable(currentStatus)
-			if wasUnavail && !isUnavail {
-				newAvailable = append(newAvailable, map[string]interface{}{
-					"name":   name,
-					"code":   code,
-					"status": currentStatus,
-					"days":   days,
-				})
-				sub.History = append(sub.History, map[string]interface{}{
-					"timestamp":      time.Now().Format(time.RFC3339Nano),
-					"datacenter":     name,
-					"datacenterCode": code,
-					"status":         currentStatus,
-					"changeType":     "available",
-					"oldStatus":      oldStatus,
-				})
-			} else if !wasUnavail && isUnavail {
-				newUnavailable = append(newUnavailable, map[string]interface{}{
-					"name":   name,
-					"code":   code,
-					"status": currentStatus,
-					"days":   days,
-				})
-				sub.History = append(sub.History, map[string]interface{}{
-					"timestamp":      time.Now().Format(time.RFC3339Nano),
-					"datacenter":     name,
-					"datacenterCode": code,
-					"status":         currentStatus,
-					"changeType":     "unavailable",
-					"oldStatus":      oldStatus,
-				})
-			}
-		}
-		lastStatus[code] = currentStatus
+		changes.observe(sub, dc, name, code, days, isFirstCheckOverall)
 	}
 
 	if len(monitoredDCs) > 0 && !matchedDC {
@@ -700,19 +608,17 @@ func checkSubscription(ctx context.Context, state *app.State, gen int64, sub *ty
 	if !current() {
 		return
 	}
-	if isFirstCheckOverall && len(initialAvailable) > 0 && sub.NotifyAvailable {
-		state.Logger.Info(fmt.Sprintf("VPS %s 初始状态检查完成，%d个数据中心", sub.PlanCode, len(initialAvailable)), "vps_monitor")
-		SendSummaryNotification(state, sub.PlanCode, ovhSub, initialAvailable, "initial")
+	if isFirstCheckOverall && len(changes.initial) > 0 && sub.NotifyAvailable {
+		sendSummaryNotification(state, sub, ovhSub, changes.initial, "initial")
 	} else {
-		if len(newAvailable) > 0 && sub.NotifyAvailable {
-			state.Logger.Info(fmt.Sprintf("VPS %s 补货：%d个数据中心", sub.PlanCode, len(newAvailable)), "vps_monitor")
-			SendSummaryNotification(state, sub.PlanCode, ovhSub, newAvailable, "available")
+		if len(changes.available) > 0 && sub.NotifyAvailable {
+			sendSummaryNotification(state, sub, ovhSub, changes.available, "available")
 		}
 		// 补货了就下单。放在通知之后:先让用户知道有货,
 		// 下单本身要走五六次 OVH 往返,失败了通知也已经发出去了。
 		// 只认"无货→有货"这一种跳变,首次检查发现的存量不算 ——
 		// 那可能是一台挂了几个月的订阅刚启动,用户并没打算现在就买。
-		if len(newAvailable) > 0 && sub.AutoOrder {
+		if len(changes.orders) > 0 && sub.AutoOrder {
 			if !current() {
 				return
 			}
@@ -723,15 +629,13 @@ func checkSubscription(ctx context.Context, state *app.State, gen int64, sub *ty
 			}
 			toOrder := *sub
 			toOrder.OvhSubsidiary = ovhSub
-			autoOrderOnRestock(ctx, state, toOrder, newAvailable)
+			autoOrderOnRestock(ctx, state, toOrder, changes.orders)
 		}
-		if current() && len(newUnavailable) > 0 && sub.NotifyUnavailable {
-			state.Logger.Info(fmt.Sprintf("VPS %s 下架：%d个数据中心", sub.PlanCode, len(newUnavailable)), "vps_monitor")
-			SendSummaryNotification(state, sub.PlanCode, ovhSub, newUnavailable, "unavailable")
+		if current() && len(changes.unavailable) > 0 && sub.NotifyUnavailable {
+			sendSummaryNotification(state, sub, ovhSub, changes.unavailable, "unavailable")
 		}
 	}
 
-	sub.LastStatus = lastStatus
 	if len(sub.History) > 100 {
 		sub.History = sub.History[len(sub.History)-100:]
 	}

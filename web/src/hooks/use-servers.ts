@@ -39,8 +39,7 @@ export interface ServerPlan {
 /** 服务器目录（带可用性）,accountIdOverride 用于按任务的下单账户查询。
  *  - 2 小时内不会因为 mount / 切 tab / focus 重新请求；后端 ServerCache 也是 2 小时
  *  - 后端无定时刷新：只有访问时才检查缓存是否过期，过期才会调 OVH
- *  - forceRefresh()：先 POST /cache/clear 清后端内存缓存，再走标准 q.refetch()
- *                   走 react-query 自己的请求流程，data 一定通知订阅者重渲染
+ *  - forceRefresh()：仅刷新当前账户视角，保留其他地区缓存和本区失败时的兜底数据
  *  - isRefreshing = q.isRefetching：只在 refetch 期间为 true，跟首次加载 isLoading 严格分开
  */
 /** 服务器目录实际使用的账户 ID:与 useServers 同一规则,供缓存徽章等配套组件复用。 */
@@ -63,22 +62,17 @@ export function useServers(showApiServers: boolean = true, accountIdOverride?: s
   const requestedId = accountIdOverride ?? activeId;
   const accountId = findAccountByID(accounts, requestedId) ? requestedId : "";
   const key = qk.servers.list(showApiServers, accountId);
+  const load = async (forceRefresh = false) => {
+    const params = { showApiServers, account: accountId, forceRefresh: forceRefresh || undefined };
+    const res = await api.get("/servers", { params });
+    const raw = res.data?.servers ?? res.data;
+    void qc.invalidateQueries({ queryKey: qk.settings.cacheInfo(accountId || undefined) });
+    return (Array.isArray(raw) ? raw : []) as ServerPlan[];
+  };
   const q = useQuery({
     queryKey: key,
-    queryFn: async () => {
-      const params: Record<string, unknown> = { showApiServers };
-      if (accountId) params.account = accountId;
-      const res = await api.get("/servers", { params });
-      // 必须确保是数组:调用方直接 .find() / .map(),拿到对象就是整页白屏
-      // (「Something went wrong!」那种,比任何报错都难查)。
-      // 后端正常返回 { servers: [...] },这里防的是响应结构意外的情况 ——
-      // 反向代理插了一页、网关返回 200 带错误体、以后重构改了字段名。
-      const raw = res.data?.servers ?? res.data;
-      // 列表请求可能触发后端重新加载目录:随后刷新缓存徽章,让「X 分钟前」与刚拿到的列表一致
-      qc.invalidateQueries({ queryKey: ["settings", "cache-info"] });
-      return (Array.isArray(raw) ? raw : []) as ServerPlan[];
-    },
-    // 账户列表还没到手时不发请求:否则会先按默认视角拉一份完整目录(后端要打 ~100 次 OVH),
+    queryFn: () => load(),
+    // 账户列表还没到手时不发请求:否则会先按默认视角拉一份完整目录,
     // 紧接着 key 变了再拉一次。等一下就好,这个查询本来就有 2 小时缓存。
     enabled: !accountsPending,
     staleTime: 2 * 60 * 60_000,
@@ -87,16 +81,9 @@ export function useServers(showApiServers: boolean = true, accountIdOverride?: s
   });
 
   const forceRefresh = async () => {
-    // 后端内存缓存清掉，让接下来 refetch 一定打 OVH
-    try {
-      await api.post("/cache/clear", { type: "memory" });
-    } catch {
-      // 清缓存失败不致命，refetch 还能拿到现有缓存
-    }
-    // 标准 react-query refetch：期间 q.isRefetching=true，完成后 data 自动通知重渲染
-    await q.refetch();
-    // 让 /api/cache/info 也刷新一下，徽章里"X 分钟前"立刻归零
-    qc.invalidateQueries({ queryKey: ["settings", "cache-info"] });
+    if (accountsPending) return;
+    // fetchQuery 合并同 key 的在途请求；错误由 q.isError 展示。
+    await qc.fetchQuery({ queryKey: key, queryFn: () => load(true), staleTime: 0 }).catch(() => {});
   };
 
   return Object.assign(q, {

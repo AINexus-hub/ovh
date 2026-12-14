@@ -137,6 +137,8 @@ const pack: CommonLayerPack = {
       refreshStatusFailed: "Failed to refresh statuses",
       cleared: "Purchase history cleared",
       clearFailed: "Failed to clear",
+      deleted: "Entry removed from sniping history",
+      deleteFailed: "Could not remove the entry. Refresh and try again.",
     },
   },
   commons: {

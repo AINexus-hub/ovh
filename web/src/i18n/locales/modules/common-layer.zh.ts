@@ -131,6 +131,8 @@ export const commonLayerZh = {
       refreshStatusFailed: "刷新状态失败",
       cleared: "已清空购买历史",
       clearFailed: "清空失败",
+      deleted: "已从抢购历史移除",
+      deleteFailed: "删除记录失败，请刷新后重试",
     },
   },
   commons: {

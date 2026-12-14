@@ -273,6 +273,7 @@ func main() {
 		api.GET("/purchase-history", handlers.GetPurchaseHistory(state))
 		api.GET("/purchase-history/:id/tracking", handlers.GetHistoryOrderTracking(state))
 		api.DELETE("/purchase-history", handlers.ClearPurchaseHistory(state))
+		api.DELETE("/purchase-history/:id", handlers.HidePurchaseHistoryEntry(state))
 		// 订单支付状态:下单成功≠已付款,得去 OVH 问
 		api.POST("/purchase-history/refresh-status", handlers.RefreshOrderStatuses(state))
 
@@ -886,7 +887,10 @@ func mountEmbeddedUI(r *gin.Engine) {
 	if !hasUI() {
 		return
 	}
-	distFS := webDistFS()
+	mountUI(r, webDistFS())
+}
+
+func mountUI(r *gin.Engine, distFS fs.FS) {
 	indexHTML, err := fs.ReadFile(distFS, "index.html")
 	if err != nil {
 		// 没构出 index.html，等于没 UI；退化为纯 API
@@ -913,8 +917,11 @@ func mountEmbeddedUI(r *gin.Engine) {
 			serveIndex(c)
 			return
 		}
-		// 命中具体文件 → FileServer 处理（带正确 Content-Type + 缓存语义）
 		if info, err := fs.Stat(distFS, clean); err == nil && !info.IsDir() {
+			if viteAsset.MatchString(clean) {
+				serveViteAsset(c.Writer, c.Request, distFS, clean)
+				return
+			}
 			fileServer.ServeHTTP(c.Writer, c.Request)
 			return
 		}

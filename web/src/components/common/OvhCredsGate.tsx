@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
-import { api } from "@/lib/api";
+import { api, getActiveAccount, setActiveAccount } from "@/lib/api";
+import type { OVHAccount } from "@/hooks/use-accounts";
 import { apiMessage } from "@/lib/api-error";
 import { qk } from "@/lib/query";
 import { OVH_SUBSIDIARIES, subsidiaryLabel } from "@/lib/ovh-subsidiaries";
@@ -18,12 +19,11 @@ const PREFETCH_STALE = 2 * 60 * 60_000;
 
 /** 凭据存好后立刻预热三件套. 用户切到 servers 页时直接命中,不会再"加载中" */
 function prefetchAfterCredsSaved(qc: ReturnType<typeof useQueryClient>, zone: string) {
-  // key 必须跟 useServers 完全一致(含 accountId 维度),否则预热的是一条谁也读不到的缓存。
-  // 刚建完账户时还没有"活跃账户",useServers 那边也是空字符串 → 默认视角。
+  const account = getActiveAccount();
   void qc.prefetchQuery({
-    queryKey: qk.servers.list(true, ""),
+    queryKey: qk.servers.list(true, account),
     queryFn: async () => {
-      const res = await api.get("/servers", { params: { showApiServers: true } });
+      const res = await api.get("/servers", { params: { showApiServers: true, account } });
       return res.data.servers || res.data || [];
     },
     staleTime: PREFETCH_STALE,
@@ -31,7 +31,7 @@ function prefetchAfterCredsSaved(qc: ReturnType<typeof useQueryClient>, zone: st
   void qc.prefetchQuery({
     queryKey: ["ovh-catalog", "eco", zone || "auto"] as const,
     queryFn: async () => {
-      const params: Record<string, string> = {};
+      const params: Record<string, string> = { view: "prices" };
       if (zone) params.subsidiary = zone;
       const res = await api.get("/catalog", { params });
       return res.data;
@@ -84,14 +84,23 @@ function endpointForZone(zone: string): string {
  */
 export function OvhCredsGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<GateState>("checking");
+  const qc = useQueryClient();
 
   useEffect(() => {
     let cancelled = false;
     api
-      .get("/accounts")
+      .get<{ accounts: OVHAccount[] }>("/accounts")
       .then((res) => {
         if (cancelled) return;
         const accs = res.data?.accounts || [];
+        // 在首屏挂载前按 AccountSwitcher 的规则选好默认账户，避免重复加载目录。
+        if (accs.length > 0) {
+          const active = getActiveAccount();
+          if (!accs.some((a) => a.id === active)) {
+            setActiveAccount((accs.find((a) => a.isDefault) || accs[0]).id);
+          }
+          qc.setQueryData(["accounts", "list"], accs);
+        }
         setState(accs.length > 0 ? "ok" : "needs-account");
       })
       .catch(() => {
@@ -101,7 +110,7 @@ export function OvhCredsGate({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [qc]);
 
   if (state === "checking") {
     return (
@@ -156,6 +165,7 @@ function AccountOverlay({ onSuccess }: { onSuccess: () => void }) {
         endpoint: endpointForZone(zone),
         setDefault: true, // 首次创建自动设默认
       });
+      if (res.data?.account?.id) setActiveAccount(res.data.account.id);
       qc.invalidateQueries({ queryKey: ["accounts", "list"] });
       // 后端 /accounts 会带回 subsidiaryWarning:凭据能用,但这个账户在 OVH 那边属于另一个子公司。
       // 它不影响 valid,却决定目录/价格/库存/下单 region 打到哪个站点,所以必须当场说出来。

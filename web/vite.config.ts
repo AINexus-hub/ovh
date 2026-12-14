@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import path from "path";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 /**
  * Vite 配置：
@@ -38,6 +39,27 @@ export default defineConfig(({ mode }) => {
       autoCodeSplitting: true,
     }),
     react(),
+    {
+      // 编译时生成压缩副本，随原文件一起嵌入 Go，线上请求无需实时压缩。
+      name: "precompress-ui",
+      apply: "build",
+      generateBundle: {
+        order: "post",
+        handler(_, bundle) {
+          for (const entry of Object.values(bundle)) {
+            const { fileName } = entry;
+            if (!/^assets\/.*\.(js|css)$/.test(fileName)) continue;
+            const data = Buffer.from(entry.type === "chunk" ? entry.code : entry.source);
+            if (data.length < 1024) continue;
+            const br = brotliCompressSync(data, {
+              params: { [constants.BROTLI_PARAM_QUALITY]: 9 },
+            });
+            this.emitFile({ type: "asset", fileName: fileName + ".br", source: br });
+            this.emitFile({ type: "asset", fileName: fileName + ".gz", source: gzipSync(data, { level: 9 }) });
+          }
+        },
+      },
+    },
   ],
   resolve: {
     alias: {

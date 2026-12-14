@@ -8,6 +8,8 @@ import { apiMessage } from "@/lib/api-error";
 export interface PurchaseHistory {
   duration?: string;
   id: string;
+  /** 从抢购历史页移除，但仍可用于仪表盘的付款提醒。 */
+  hidden?: boolean;
   accountId: string;
   /** 关联的抢购队列任务 ID（后端 PurchaseHistoryEntry.taskId） */
   taskId?: string;
@@ -76,6 +78,23 @@ export function useRefreshOrderStatus() {
       );
     },
     onError: (e: any) => toast.error(apiMessage(e) || i18n.t("hooksMsg.history.refreshStatusFailed")),
+  });
+}
+
+/** 只从抢购历史页移除一条记录，不操作 OVH 订单。 */
+export function useHideHistoryEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => (await api.delete(`/purchase-history/${encodeURIComponent(id)}`)).data,
+    onSuccess: async (_, id) => {
+      await qc.cancelQueries({ queryKey: qk.history() });
+      qc.setQueryData<PurchaseHistory[]>(qk.history(), (items) =>
+        items?.map((item) => item.id === id ? { ...item, hidden: true } : item),
+      );
+      void qc.invalidateQueries({ queryKey: qk.history() });
+      toast.success(i18n.t("hooksMsg.history.deleted"));
+    },
+    onError: () => toast.error(i18n.t("hooksMsg.history.deleteFailed")),
   });
 }
 

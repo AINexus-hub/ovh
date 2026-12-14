@@ -86,6 +86,7 @@ POST   /api/servers/:planCode/price
 GET    /api/queue                         POST /api/queue
 PUT    /api/queue/:id/status              DELETE /api/queue/:id               DELETE /api/queue/clear
 GET    /api/purchase-history              DELETE /api/purchase-history
+DELETE /api/purchase-history/:id          # 仅从网页抢购历史移除；不操作 OVH 订单
 
 # 监控
 GET    /api/monitor/subscriptions         POST /api/monitor/subscriptions

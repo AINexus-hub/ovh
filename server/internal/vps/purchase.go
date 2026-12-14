@@ -208,6 +208,17 @@ func purchaseVPS(ctx context.Context, state *app.State, sub types.VPSSubscriptio
 	}
 
 	configs := buildVPSConfig(required, dcCode, sub.OS)
+	if strings.TrimSpace(sub.OS) == "" {
+		found := false
+		for _, cfg := range configs {
+			if cfg.label == "vps_os" && imageFamily(cfg.value) == linuxOS {
+				found = true
+			}
+		}
+		if !found {
+			return Outcome{Fatal: true, Reason: "购物车没有可用的默认 Linux 镜像，请手动选择安装系统"}
+		}
+	}
 	for _, cfg := range configs {
 		if err := client.PostWithContext(ctx, fmt.Sprintf("/order/cart/%s/item/%d/configuration", cartID, itemID),
 			map[string]interface{}{"label": cfg.label, "value": cfg.value}, nil); err != nil {
@@ -418,15 +429,22 @@ func buildVPSConfig(required []requiredItem, dcCode, os string) []kv {
 	return out
 }
 
-// defaultVPSOS 用户没选系统时的兜底:按偏好顺序挑购物车里有的,都没有就取第一个
+// 默认只选普通 Linux 镜像，不能退回到 Windows 或带付费面板的镜像。
 func defaultVPSOS(allowed []string) string {
 	for _, want := range []string{"Debian 13", "Debian 12", "Ubuntu 24.04"} {
 		if containsFold(allowed, want) {
 			return want
 		}
 	}
-	if len(allowed) > 0 {
-		return allowed[0]
+	for _, image := range allowed {
+		if strings.Contains(image, " - ") {
+			continue
+		}
+		for _, distro := range []string{"Debian ", "Ubuntu ", "AlmaLinux ", "Rocky Linux ", "Fedora "} {
+			if strings.HasPrefix(image, distro) {
+				return image
+			}
+		}
 	}
 	return ""
 }

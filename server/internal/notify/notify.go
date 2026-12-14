@@ -31,8 +31,28 @@ type Channel struct {
 	ConfigOnly bool   `json:"configOnly,omitempty"`
 }
 
+// VPSStock 只携带本次通知涉及的机房，不传账户、付款或下单配置。
+type VPSStock struct {
+	Kind        string       `json:"kind"`
+	PlanCode    string       `json:"planCode"`
+	Subsidiary  string       `json:"subsidiary"`
+	Time        string       `json:"time"`
+	Monitored   []string     `json:"monitored"`
+	Datacenters []VPSStockDC `json:"datacenters"`
+}
+
+type VPSStockDC struct {
+	Name    string   `json:"name"`
+	Code    string   `json:"code"`
+	Linux   string   `json:"linux"`
+	Windows string   `json:"windows"`
+	Events  []string `json:"events"` // 本次触发的系统，不等于全部监控系统
+	Days    int      `json:"days,omitempty"`
+}
+
 // webhookPayload 保留自建服务原有字段,同时支持飞书的 msg_type/content。
 type webhookPayload struct {
+	VPSStock      *VPSStock   `json:"vpsStock,omitempty"`
 	Text          interface{} `json:"text"`
 	Message       string      `json:"message"`
 	Title         string      `json:"title"`
@@ -58,6 +78,16 @@ func Broadcast(state *app.State, message string, replyMarkup map[string]interfac
 
 // BroadcastWithStatus 返回本次实际发送结果,避免测试通知拿配置状态冒充送达状态。
 func BroadcastWithStatus(state *app.State, message string, replyMarkup map[string]interface{}) (int, []Channel) {
+	return broadcast(state, message, replyMarkup, nil)
+}
+
+// BroadcastVPSStock 保留 Telegram 和旧 Webhook 的原文，供邮件中继按机房排版。
+func BroadcastVPSStock(state *app.State, message string, stock *VPSStock) int {
+	delivered, _ := broadcast(state, message, nil, stock)
+	return delivered
+}
+
+func broadcast(state *app.State, message string, replyMarkup map[string]interface{}, stock *VPSStock) (int, []Channel) {
 	delivered := 0
 	cfg := state.Config.Get()
 	tg := Channel{Name: "Telegram", Configured: strings.TrimSpace(cfg.TgToken) != "" && strings.TrimSpace(cfg.TgChatID) != ""}
@@ -71,7 +101,7 @@ func BroadcastWithStatus(state *app.State, message string, replyMarkup map[strin
 		}
 	}
 	if wh.Configured {
-		if err := sendWebhook(strings.TrimSpace(cfg.NotifyWebhookURL), message); err != nil {
+		if err := sendWebhookPayload(strings.TrimSpace(cfg.NotifyWebhookURL), message, stock); err != nil {
 			wh.Detail = err.Error()
 			state.Logger.Warn("Webhook 通知发送失败: "+err.Error(), "notify")
 		} else {
@@ -87,6 +117,10 @@ func BroadcastWithStatus(state *app.State, message string, replyMarkup map[strin
 
 // sendWebhook 发文本消息,同时检查 HTTP 状态和常见的业务状态码。
 func sendWebhook(webhookURL, message string) error {
+	return sendWebhookPayload(webhookURL, message, nil)
+}
+
+func sendWebhookPayload(webhookURL, message string, stock *VPSStock) error {
 	target, err := url.Parse(webhookURL)
 	if err != nil {
 		return err
@@ -95,6 +129,9 @@ func sendWebhook(webhookURL, message string) error {
 	feishu := host == "open.feishu.cn" || host == "open.larksuite.com"
 	dingtalk := host == "oapi.dingtalk.com"
 	var p webhookPayload
+	if !feishu && !dingtalk {
+		p.VPSStock = stock
+	}
 	p.Text = message
 	p.Message = message
 	p.Title = "OVH 控制台"

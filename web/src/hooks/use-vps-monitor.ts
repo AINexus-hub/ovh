@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { qk } from "@/lib/query";
+import type { VPSStock } from "@/lib/monitor-datacenters";
 import { toast } from "sonner";
 import i18n from "@/i18n";
 import { apiMessage, bodyMessage } from "@/lib/api-error";
@@ -19,7 +20,7 @@ export interface VPSSubscription {
   notifyUnavailable: boolean;
   autoOrder?: boolean;
   quantity?: number;
-  /** 自动下单时装什么系统。空 = 用 OVH 默认镜像 */
+  /** 自动下单时装什么系统。空 = 自动选择 Linux 镜像 */
   os?: string;
   /** 下单成功后自动付款(显式开关,默认关) */
   autoPay?: boolean;
@@ -39,6 +40,7 @@ export interface VPSMonitorHistoryEntry {
   timestamp: string;
   datacenter: string;
   datacenterCode?: string;
+  os?: string;
   status: string;
   changeType: string;
   oldStatus?: string | null;
@@ -150,6 +152,24 @@ export function useClearVPSMonitor() {
       toast.success(i18n.t("hooksMsg.vpsMonitor.subsCleared"));
     },
     onError: (e: any) => toast.error(apiMessage(e)),
+  });
+}
+
+/** 只读库存预览。完整 planCode（含 .LZ 等后缀）决定可见机房，不得与同名套餐共用缓存。 */
+export function useVPSStock(open: boolean, planCode: string, ovhSubsidiary: string, accountId: string, os: string) {
+  return useQuery({
+    queryKey: ["vps-monitor", "stock", ovhSubsidiary, planCode, accountId, os],
+    enabled: open && !!planCode && !!ovhSubsidiary,
+    queryFn: async ({ signal }) => {
+      const response = await api.post<{ data: { datacenters: VPSStock[] } }>(
+        `/vps-monitor/check/${encodeURIComponent(planCode)}`, { ovhSubsidiary, accountId, os }, { signal }
+      );
+      const rows = response.data?.data?.datacenters;
+      if (!Array.isArray(rows)) throw new Error("Invalid VPS datacenter response");
+      return rows;
+    },
+    retry: false,
+    staleTime: 30_000,
   });
 }
 

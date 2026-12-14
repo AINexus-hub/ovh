@@ -45,7 +45,7 @@ async function settingsApiBaseUrl(): Promise<string> {
  *  - 不做后台轮询：服务器列表页右上角"刷新"按钮会一并 refetch 这个 query
  *  - 切 tab / 切窗口都不会自动重发
  */
-export function useAvailability(endpointOverride?: string) {
+export function useAvailability(endpointOverride?: string, enabled = true) {
   const active = useActiveAccountEndpoint();
   const endpoint = endpointOverride || active.endpoint;
   // 账户列表还在首次加载时先不发请求:此时既不知道活跃账户是哪个,也就无从知道该打哪个站点,
@@ -63,7 +63,7 @@ export function useAvailability(endpointOverride?: string) {
       );
       return res.data;
     },
-    enabled: !waiting,
+    enabled: enabled && !waiting,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -216,8 +216,8 @@ export function buildAvailabilityMap(
 // ─────────────────────────────── 价格计算（对齐 ovhjk/parser/price.go） ───────────────────────────────
 
 export interface CatalogPricing {
-  phase: number;
-  description: string;
+  phase?: number;
+  description?: string;
   interval: number;
   intervalUnit: string;
   // 目录里的价格是"当地币种 × 1e8"的整数（不是欧元：US 目录给的是美元、CA 给加元），
@@ -236,8 +236,8 @@ export interface CatalogAddonFamily {
 
 export interface CatalogPlan {
   planCode: string;
-  invoiceName: string;
-  product: string;
+  invoiceName?: string;
+  product?: string;
   pricings: CatalogPricing[];
   addonFamilies?: CatalogAddonFamily[];
 }
@@ -271,15 +271,16 @@ export interface PriceInfo {
  * - subsidiary 不传时后端按 config.Zone 兜底，前端不需要先调 settings。
  * - 缓存策略与 useServers 对齐：2 小时新鲜、24 小时 gc、不自动 refetch
  */
-export function useOvhCatalog(subsidiary?: string) {
+export function useOvhCatalog(subsidiary?: string, enabled = true) {
   return useQuery({
     queryKey: ["ovh-catalog", "eco", subsidiary || "auto"] as const,
     queryFn: async () => {
-      const params: Record<string, string> = {};
+      const params: Record<string, string> = { view: "prices" };
       if (subsidiary) params.subsidiary = subsidiary;
       const res = await api.get<CatalogData>("/catalog", { params });
       return res.data;
     },
+    enabled,
     staleTime: 2 * 60 * 60_000,
     gcTime: 24 * 60 * 60_000,
     refetchOnWindowFocus: false,

@@ -327,6 +327,39 @@ test("successful history keeps coupon fallback visible in desktop and mobile vie
   }
 });
 
+test("deleting a history entry hides only that row and keeps its order data", async () => {
+  const { Route: HistoryRoute } = await server.ssrLoadModule("/src/routes/history.tsx");
+  const { useHideHistoryEntry } = await server.ssrLoadModule("/src/hooks/use-history.ts");
+  const { api } = await server.ssrLoadModule("/src/lib/api.ts");
+  const client = new QueryClient();
+  const adapter = api.defaults.adapter;
+  const keep = { id: "keep", accountId: "eu", planCode: "keep-plan", datacenter: "gra", status: "failed", purchaseTime: "2026-10-23T00:00:00Z" };
+  const remove = { ...keep, id: "remove", planCode: "remove-plan", status: "success", orderId: "123", orderStatus: "notPaid" };
+  client.setQueryData(["history"], [keep, remove]);
+  client.setQueryData(["accounts", "list"], []);
+  const renderHistory = () => renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(HistoryRoute.options.component)));
+  const calls = [];
+  api.defaults.adapter = async (config) => {
+    calls.push([config.method, config.url]);
+    return { data: { status: "success" }, status: 200, statusText: "OK", headers: {}, config };
+  };
+  let mutation;
+  function Probe() { mutation = useHideHistoryEntry(); return null; }
+  try {
+    assert.match(renderHistory(), /remove-plan/);
+    renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    await mutation.mutateAsync(remove.id);
+    assert.deepEqual(calls, [["delete", "/purchase-history/remove"]]);
+    assert.deepEqual(client.getQueryData(["history"]), [keep, { ...remove, hidden: true }]);
+    const html = renderHistory();
+    assert.match(html, /keep-plan/);
+    assert.doesNotMatch(html, /remove-plan/);
+  } finally {
+    api.defaults.adapter = adapter;
+    client.clear();
+  }
+});
+
 test("task edits update one queue item and monitor edits retain exact empty configuration identity", async () => {
   const { useUpdateQueueItem } = await server.ssrLoadModule("/src/hooks/use-queue.ts");
   const { useUpdateMonitorSubscription, usePauseMonitorSubscription } = await server.ssrLoadModule("/src/hooks/use-monitor.ts");

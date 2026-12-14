@@ -34,6 +34,7 @@ type historyRow struct {
 	Prewarmed      int            `db:"prewarmed"`
 	ConnReused     int            `db:"connection_reused"`
 	WaitMs         int64          `db:"wait_ms"`
+	Hidden         int            `db:"hidden"`
 }
 
 func rowToHistory(r historyRow) types.PurchaseHistoryEntry {
@@ -87,6 +88,7 @@ func rowToHistory(r historyRow) types.PurchaseHistoryEntry {
 		Prewarmed:          r.Prewarmed == 1,
 		ConnectionReused:   r.ConnReused == 1,
 		WaitMs:             r.WaitMs,
+		Hidden:             r.Hidden == 1,
 	}
 }
 
@@ -121,6 +123,7 @@ func historyToRow(h types.PurchaseHistoryEntry) (historyRow, error) {
 		Prewarmed:      boolInt(h.Prewarmed),
 		ConnReused:     boolInt(h.ConnectionReused),
 		WaitMs:         h.WaitMs,
+		Hidden:         boolInt(h.Hidden),
 	}
 	if len(h.Timing) > 0 {
 		if tj, err := json.Marshal(h.Timing); err == nil {
@@ -173,12 +176,12 @@ func (db *DB) ReplaceHistory(items []types.PurchaseHistoryEntry) error {
 			(id, account_id, task_id, duration, plan_code, datacenter, options, status, order_id, order_url,
 			 error_message, purchase_time, attempt_count, expiration_time, retraction_time, price,
 			 order_status, order_status_at, timing, total_ms, coupon_warning,
-			 detection_to_write_us, prewarmed, connection_reused, wait_ms)
+			 detection_to_write_us, prewarmed, connection_reused, wait_ms, hidden)
 			VALUES
 			(:id, :account_id, :task_id, :duration, :plan_code, :datacenter, :options, :status, :order_id, :order_url,
 			 :error_message, :purchase_time, :attempt_count, :expiration_time, :retraction_time, :price,
 			 :order_status, :order_status_at, :timing, :total_ms, :coupon_warning,
-			 :detection_to_write_us, :prewarmed, :connection_reused, :wait_ms)
+			 :detection_to_write_us, :prewarmed, :connection_reused, :wait_ms, :hidden)
 		`, r)
 		if err != nil {
 			return fmt.Errorf("insert history %s: %w", h.ID, err)

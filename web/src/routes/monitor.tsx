@@ -58,6 +58,10 @@ import {
 import { useNotifyGate } from "@/hooks/use-notify-channels";
 import { toast } from "sonner";
 import { useServers } from "@/hooks/use-servers";
+import { useAvailability, variantsForPlan, variantDcStatus } from "@/hooks/use-availability";
+import { serverMonitorDcs } from "@/lib/monitor-datacenters";
+import { apiDatacenterCode } from "@/lib/datacenters";
+import { MonitorDatacenterPicker, resetDatacenterScope } from "@/components/common/MonitorDatacenterPicker";
 import { describeOptionCodes, groupOptions, type OptionGroupKey } from "@/lib/option-groups";
 import { OptionGroupSection } from "@/components/common/OptionGroupSection";
 import { splitList } from "@/lib/split-list";
@@ -642,7 +646,7 @@ function AddSubscriptionDialog({
   // 门禁看的是「所有通道」,不是只看 Telegram —— 只配 webhook 的用户也该能订阅
   const [notifyBlocked, notifyReason, notifyChecking] = useNotifyGate();
   const [planCode, setPlanCode] = useState("");
-  const [datacenters, setDatacenters] = useState("");
+  const [datacenters, setDatacenters] = useState<string[] | null>([]);
   const [notifyAvailable, setNotifyAvailable] = useState(true);
   const [notifyUnavailable, setNotifyUnavailable] = useState(false);
   const [autoOrder, setAutoOrder] = useState(false);
@@ -656,7 +660,7 @@ function AddSubscriptionDialog({
   const [picked, setPicked] = useState<Partial<Record<OptionGroupKey, string>>>({});
   // 型号不在目录里(手输的冷门机型 / 目录没拉到)时退回手填,跟下单弹窗同一套策略
   const [extraOptions, setExtraOptions] = useState("");
-  const serversQ = useServers();
+  const serversQ = useServers(true, editing?.autoOrderAccountId || undefined);
   const matchedServer = useMemo(
     () => (serversQ.data || []).find((sv) => sv.planCode === planCode.trim()),
     [serversQ.data, planCode]
@@ -681,6 +685,12 @@ function AddSubscriptionDialog({
   const autoOrderAccountId =
     editing?.autoOrderAccountId || globalAccountId || allAccounts?.find((a) => a.isDefault)?.id || allAccounts?.[0]?.id || "";
   const activeAcc = findAccountByID(allAccounts, autoOrderAccountId);
+  // 与服务器列表共用站点库存缓存；统计型号下全部配置，缺货机房仍可订阅。
+  const stock = useAvailability(activeAcc?.endpoint, open && !!planCode.trim());
+  const dcOptions = useMemo(() => {
+    const variants = variantsForPlan(stock.data, planCode.trim());
+    return serverMonitorDcs(matchedServer, stock.isError ? {} : variantDcStatus(variants, []));
+  }, [matchedServer, stock.data, stock.isError, planCode]);
   const durationOptions = useOrderDurations(autoOrderAccountId, planCode.trim(), "eco", open);
   const durationSupported = supportsDuration(durationOptions.data, duration);
   // 账户列表读失败 ≠ 一个账户都没配。两种情况以前都显示「未选择账户」,
@@ -690,7 +700,7 @@ function AddSubscriptionDialog({
 
   const reset = () => {
     setPlanCode("");
-    setDatacenters("");
+    setDatacenters([]);
     setNotifyAvailable(true);
     setNotifyUnavailable(false);
     setAutoOrder(false);
@@ -715,7 +725,8 @@ function AddSubscriptionDialog({
       setPlanCode(editing.planCode);
       setPicked({});
       setExtraOptions((editing.options || []).join(", "));
-      setDatacenters((editing.datacenters || []).join(", "));
+      // 历史订阅可能保存了 mum / tor 等显示码，监控引擎按 OVH 原码精确匹配。
+      setDatacenters([...new Set((editing.datacenters ?? []).map(apiDatacenterCode).filter(Boolean))]);
       setNotifyAvailable(editing.notifyAvailable);
       setNotifyUnavailable(editing.notifyUnavailable);
       setAutoOrder(!!editing.autoOrder);
@@ -780,7 +791,10 @@ function AddSubscriptionDialog({
       toast.error(t("monitor.toast.needPlanCode"));
       return;
     }
-    const dcs = splitList(datacenters);
+    if (datacenters === null) {
+      toast.error(t("monitor.dialog.dcReselect"));
+      return;
+    }
 
     if (autoOrder && !autoOrderAccountId) {
       // 读失败和"真的没账户"要给不同的话:前者该重试,后者该去加账户
@@ -794,7 +808,7 @@ function AddSubscriptionDialog({
     if (!durationSupported) { toast.error(t("orderDuration.unsupported")); return; }
     const payload = {
       planCode: code,
-      datacenters: dcs,
+      datacenters,
       notifyAvailable,
       notifyUnavailable,
       autoOrder,
@@ -859,7 +873,11 @@ function AddSubscriptionDialog({
             </label>
             <Input
               value={planCode}
-              onChange={(e) => setPlanCode(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (next.trim() !== planCode.trim()) setDatacenters(resetDatacenterScope);
+                setPlanCode(next);
+              }}
               placeholder={t("monitor.dialog.planCodePlaceholder")}
               autoFocus={!isEdit}
               readOnly={isEdit}
@@ -872,16 +890,18 @@ function AddSubscriptionDialog({
             )}
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-              {t("monitor.dialog.dcLabel")}
-            </label>
-            <Input
-              value={datacenters}
-              onChange={(e) => setDatacenters(e.target.value)}
-              placeholder={t("monitor.dialog.dcPlaceholder")}
-            />
-          </div>
+          <MonitorDatacenterPicker
+            placeholder={planCode.trim() ? undefined : t("monitor.dialog.dcNeedPlan")}
+            options={dcOptions}
+            value={datacenters}
+            onChange={setDatacenters}
+            loading={stock.isFetching || (!dcOptions.length && serversQ.isPending)}
+            failed={stock.isError}
+            onRetry={() => {
+              stock.refetch();
+              if (serversQ.isError) serversQ.refetch();
+            }}
+          />
 
           {/* 盯哪一套配置。
               一个型号底下常有好几套内存/存储组合，而通知和自动下单是**按配置逐套**
@@ -1047,7 +1067,7 @@ function AddSubscriptionDialog({
             </Button>
             <Button
               type="submit"
-              disabled={create.isPending || update.isPending || (!isEdit && (notifyBlocked || notifyChecking))}
+              disabled={datacenters === null || create.isPending || update.isPending || (!isEdit && (notifyBlocked || notifyChecking))}
               title={
                 notifyBlocked
                   ? notifyReason || t("monitor.dialog.blockedTitle")

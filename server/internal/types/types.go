@@ -190,6 +190,7 @@ type PriceInfo struct {
 
 // PurchaseHistoryEntry 抢购历史
 type PurchaseHistoryEntry struct {
+	Hidden         bool     `json:"hidden,omitempty"`   // 仅从网页抢购历史移除，内部仍保留下单记录。
 	Duration       string   `json:"duration,omitempty"` // 购买时长；空值兼容旧任务，按 1 个月下单。
 	ID             string   `json:"id"`
 	AccountID      string   `json:"accountId"` // 哪个账户买的

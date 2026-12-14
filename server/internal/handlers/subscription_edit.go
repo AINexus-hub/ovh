@@ -249,6 +249,10 @@ func UpdateVPSSubscription(state *app.State) gin.HandlerFunc {
 		if !next.AutoOrder {
 			next.AutoPay = false
 		}
+		if err := vps.ValidateStockSelection(next.MonitorLinux, next.MonitorWindows, next.AutoOrder, next.OS); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": err.Error()})
+			return
+		}
 		if next.AutoOrder && next.Quantity < 1 {
 			next.Quantity = 1
 		}
@@ -295,9 +299,6 @@ func UpdateVPSSubscription(state *app.State) gin.HandlerFunc {
 		}
 
 		state.VPSSubsMu.Lock()
-		// 改子公司相当于换了一套库存视图,旧的 LastStatus 是对另一个站点的判断,
-		// 留着会让下一轮检查基于错误的基准算跳变。History 是既成事实,保留。
-		resetStatus := next.OvhSubsidiary != cur.OvhSubsidiary
 		idx := -1
 		for i, s := range state.VPSSubscriptions {
 			if s.ID == id {
@@ -313,6 +314,9 @@ func UpdateVPSSubscription(state *app.State) gin.HandlerFunc {
 		}
 		// 拿锁里的当前值做基准,别把并发写进来的 History / LastStatus 覆盖掉
 		live := state.VPSSubscriptions[idx]
+		// 改站点或系统后重新建立库存基线，避免把设置变化当成补货。历史保留。
+		resetStatus := next.OvhSubsidiary != live.OvhSubsidiary || next.OS != live.OS ||
+			next.MonitorLinux != live.MonitorLinux || next.MonitorWindows != live.MonitorWindows
 		live.Revision++
 		state.UnregisterTaskCancel("vps:" + id)
 		live.OvhSubsidiary = next.OvhSubsidiary
@@ -340,7 +344,7 @@ func UpdateVPSSubscription(state *app.State) gin.HandlerFunc {
 
 		resp := gin.H{"status": "success", "message": "已更新 " + live.PlanCode, "subscription": live}
 		if resetStatus {
-			resp["message"] = "已更新 " + live.PlanCode + "(站点改为 " + live.OvhSubsidiary + ",库存状态已重新开始判断)"
+			resp["message"] = "已更新 " + live.PlanCode + "（站点或系统已变更，将重新检查库存）"
 		}
 		c.JSON(http.StatusOK, resp)
 	}

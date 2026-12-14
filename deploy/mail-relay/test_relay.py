@@ -24,9 +24,18 @@ RESTOCK = """🎉 VPS补货通知
 💡 快去抢购吧！"""
 
 
+def west_stock():
+    return {
+        'kind': 'initial', 'planCode': 'vps-2027-model4', 'subsidiary': 'US',
+        'time': '2026-12-14T15:23:38+08:00', 'monitored': ['Linux'],
+        'datacenters': [{'name': 'US-WEST-OR', 'code': 'us-west-hil', 'events': ['Linux'],
+                         'linux': 'out-of-stock', 'windows': 'available'}],
+    }
+
+
 class MailFormattingTests(unittest.TestCase):
-    def build(self, content):
-        message = relay.build_message(content, 'sender@example.test', ['recipient@example.test'])
+    def build(self, content, stock=None):
+        message = relay.build_message(content, 'sender@example.test', ['recipient@example.test'], stock)
         return BytesParser(policy=policy.default).parsebytes(message.as_bytes())
 
     def test_subject_and_alternative_bodies(self):
@@ -40,6 +49,49 @@ class MailFormattingTests(unittest.TestCase):
         for text in ('vps-2027-model2-ca', 'US / US 区(api.us.ovhcloud.com)', '2026-11-26 18:02:14',
                      '1. EU-WEST-RBX (eu-west-rbx)', '2. US-EAST-VA (us-east-va)', '现货', '预计交付: 3天'):
             self.assertIn(text, html)
+
+    def test_subject_follows_monitored_linux_not_reference_windows(self):
+        message = self.build('📊 VPS初始状态', west_stock())
+        self.assertEqual(message['Subject'], 'OVH · VPS-4 初始库存｜Linux 无货 · US-WEST-OR · US')
+        for mime in ('plain', 'html'):
+            body = message.get_body((mime,)).get_content()
+            for text in ('VPS-4 2027 · 标准版', 'vps-2027-model4', '美国西部 · 希尔斯伯勒',
+                         'US-WEST-OR', 'us-west-hil', '监控系统：Linux', 'Windows', '仅供参考',
+                         '无货', '有货', '2026-12-14 15:23:38 +0800'):
+                self.assertIn(text, body)
+        html = message.get_body(('html',)).get_content()
+        self.assertIn('#be123c', html)
+        self.assertIn('#047857', html)
+
+    def test_lz_multi_dc_restock_and_unknown(self):
+        stock = west_stock()
+        stock.update(kind='available', planCode='vps-2027-model2.LZ-eu', monitored=['Linux', 'Windows'])
+        stock['datacenters'] = [
+            {'name': 'EU-WEST-LZ-AMS', 'code': 'ams', 'events': ['Linux'], 'linux': 'available', 'days': 3},
+            {'name': 'NEW-DC', 'code': 'new', 'events': ['Linux'], 'linux': 'available', 'windows': 'available'},
+        ]
+        message = self.build(RESTOCK, stock)
+        self.assertEqual(message['Subject'], 'OVH · VPS-2 LZ 补货｜Linux · 2 个机房 · US')
+        html = message.get_body(('html',)).get_content()
+        for text in ('Local Zone', 'EU 机房', '荷兰 · 阿姆斯特丹', '预计交付：3 天', '未知', 'NEW-DC', '监控中'):
+            self.assertIn(text, html)
+        self.assertEqual(html.count('本次补货'), 2)
+        self.assertNotIn('仅供参考', html)
+
+    def test_stock_unavailable_escaping_and_fallback(self):
+        stock = west_stock()
+        stock.update(kind='unavailable', planCode='custom <script>\r\nBcc: bad')
+        stock['datacenters'][0].update(name='<img src=x>', linux='out-of-stock-preorder-allowed')
+        message = self.build('原通知', stock)
+        self.assertNotIn('Bcc', message)
+        self.assertIn('转为无货', message['Subject'])
+        html = message.get_body(('html',)).get_content()
+        self.assertNotIn('<script>', html)
+        self.assertIn('&lt;img src=x&gt;', html)
+        self.assertIn('缺货（可预订）', html)
+        stock['datacenters'][0]['events'] = ['Windows']
+        self.assertEqual(self.build('原通知', stock)['Subject'], 'OVH · 原通知')
+        self.assertEqual(self.build('原通知', {})['Subject'], 'OVH · 原通知')
 
     def test_title_uses_first_nonblank_line_and_stays_single_line(self):
         message = self.build('\r\n  📦  下架通知\r\nBcc: other@example.test')
@@ -87,7 +139,7 @@ class RelayTests(unittest.TestCase):
                     response.read()
                     smtp_factory.assert_not_called()
 
-                    conn.request('POST', '/notify/test-token', body=json.dumps({'text': RESTOCK}))
+                    conn.request('POST', '/notify/test-token', body=json.dumps({'text': RESTOCK, 'vpsStock': west_stock()}))
                     response = conn.getresponse()
                     self.assertEqual(response.status, 200)
                     self.assertEqual(json.load(response), {'code': 0})
@@ -97,7 +149,7 @@ class RelayTests(unittest.TestCase):
             smtp.login.assert_called_once_with('test-user', 'test-password')
             smtp.send_message.assert_called_once()
             message, = smtp.send_message.call_args.args
-            self.assertEqual(message['Subject'], 'OVH · 🎉 VPS补货通知')
+            self.assertEqual(message['Subject'], 'OVH · VPS-4 初始库存｜Linux 无货 · US-WEST-OR · US')
             self.assertEqual(message.get_content_type(), 'multipart/alternative')
             self.assertEqual(smtp.send_message.call_args.kwargs, {
                 'from_addr': 'sender@example.test', 'to_addrs': ['recipient@example.test', 'second@example.test'],

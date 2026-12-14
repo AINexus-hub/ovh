@@ -672,6 +672,34 @@ func (s *State) SaveHistory() error {
 	return s.DB.ReplaceHistory(cp)
 }
 
+// HideHistoryEntry 只隐藏网页上的记录，保留抢购去重、队列恢复和付款提醒所需的数据。
+func (s *State) HideHistoryEntry(id string) (bool, error) {
+	if err := s.SaveBlocked("history"); err != nil {
+		return false, err
+	}
+	// 与 SaveHistory 使用相同锁顺序，防止后台用旧快照覆盖隐藏标记。
+	s.saveHistoryMu.Lock()
+	defer s.saveHistoryMu.Unlock()
+	s.HistoryMu.Lock()
+	defer s.HistoryMu.Unlock()
+	for i, entry := range s.History {
+		if entry.ID != id {
+			continue
+		}
+		if !entry.Hidden {
+			// 记录可能刚写进内存、还没落库，一起保存而不是只 UPDATE 磁盘上的行。
+			items := append([]types.PurchaseHistoryEntry(nil), s.History...)
+			items[i].Hidden = true
+			if err := s.DB.ReplaceHistory(items); err != nil {
+				return false, err
+			}
+			s.History[i].Hidden = true
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 // SaveServers 把内存中 ServerPlans 整表覆盖写入 SQLite
 func (s *State) SaveServers() error {
 	if err := s.SaveBlocked("servers"); err != nil {

@@ -35,6 +35,7 @@ import {
 import {
   useHistory,
   useClearHistory,
+  useHideHistoryEntry,
   useRefreshOrderStatus,
   type PurchaseHistory,
 } from "@/hooks/use-history";
@@ -127,6 +128,7 @@ function HistoryPage() {
   const { t } = useTranslation();
   const list = useHistory();
   const clear = useClearHistory();
+  const hideEntry = useHideHistoryEntry();
   const refreshStatus = useRefreshOrderStatus();
   const navigate = useNavigate();
   const buyAgain = (item: PurchaseHistory) =>
@@ -143,6 +145,7 @@ function HistoryPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "success" | "failed" | "uncertain">("all");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [entryToDelete, setEntryToDelete] = useState<PurchaseHistory | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   // 每分钟刷新一次 now，让所有行的倒计时同步推进
@@ -151,7 +154,7 @@ function HistoryPage() {
     return () => clearInterval(id);
   }, []);
 
-  const items = list.data || [];
+  const items = useMemo(() => list.data?.filter((item) => !item.hidden) ?? [], [list.data]);
   const filtered = useMemo(() => {
     const s = search.trim().toLowerCase();
     return items.filter((i) => {
@@ -207,7 +210,7 @@ function HistoryPage() {
               />
               {t("history.refreshStatus")}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setConfirmClear(true)} disabled={items.length === 0}>
+            <Button variant="outline" size="sm" onClick={() => setConfirmClear(true)} disabled={!list.data?.length || clear.isPending}>
               <Trash2 className="w-4 h-4" />
               {t("history.clear")}
             </Button>
@@ -281,12 +284,12 @@ function HistoryPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {filtered.map((item) => <HistoryRow key={item.id} item={item} now={now} onAgain={buyAgain} />)}
+                  {filtered.map((item) => <HistoryRow key={item.id} item={item} now={now} onAgain={buyAgain} onDelete={setEntryToDelete} />)}
                 </tbody>
               </table>
             ) : (
               <div className="divide-y divide-border">
-                {filtered.map((item) => <HistoryCard key={item.id} item={item} now={now} onAgain={buyAgain} />)}
+                {filtered.map((item) => <HistoryCard key={item.id} item={item} now={now} onAgain={buyAgain} onDelete={setEntryToDelete} />)}
               </div>
             )}
           </div>
@@ -295,6 +298,36 @@ function HistoryPage() {
           </div>
         </Card>
       )}
+
+      <Dialog open={entryToDelete !== null} onOpenChange={(open) => {
+        if (!open && !hideEntry.isPending) setEntryToDelete(null);
+      }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("history.deleteTitle")}</DialogTitle>
+            <DialogDescription>{t("history.deleteDesc")}</DialogDescription>
+          </DialogHeader>
+          {entryToDelete && (
+            <p className="text-sm break-words">
+              <span className="font-mono">{entryToDelete.planCode} · {entryToDelete.datacenter.toUpperCase()}</span>
+              {entryToDelete.orderId && <span> · {t("history.orderLink")} #{entryToDelete.orderId}</span>}
+              <span className="block text-muted-foreground">{fmtDateTime(entryToDelete.purchaseTime)}</span>
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={hideEntry.isPending} onClick={() => setEntryToDelete(null)}>{t("history.cancel")}</Button>
+            <Button
+              variant="destructive"
+              disabled={!entryToDelete || hideEntry.isPending}
+              onClick={() => {
+                if (entryToDelete) hideEntry.mutate(entryToDelete.id, { onSuccess: () => setEntryToDelete(null) });
+              }}
+            >
+              {t("history.confirmDelete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmClear} onOpenChange={setConfirmClear}>
         <DialogContent>
@@ -326,7 +359,14 @@ function HistoryStatus({ item, st }: { item: PurchaseHistory; st: ReturnType<typ
   return target ? <OrderTrackingButton target={target} badge={{ label, content: chip }} /> : chip;
 }
 
-function HistoryRow({ item, now, onAgain }: { item: PurchaseHistory; now: number; onAgain?: (item: PurchaseHistory) => void }) {
+interface HistoryItemProps {
+  item: PurchaseHistory;
+  now: number;
+  onAgain?: (item: PurchaseHistory) => void;
+  onDelete: (item: PurchaseHistory) => void;
+}
+
+function HistoryRow({ item, now, onAgain, onDelete }: HistoryItemProps) {
   const { t } = useTranslation();
   const st = orderStatusView(item);
   // 倒计时是"付款窗口":付了、取消了、交付了都不再显示
@@ -377,14 +417,14 @@ function HistoryRow({ item, now, onAgain }: { item: PurchaseHistory; now: number
       </td>
       <td className="pl-3 pr-4 py-3 whitespace-nowrap text-right">
         {/* 待付款且未过期:直接在这里付款(复用账户页的预检 + 明确确认流程,不自动重试) */}
-        <HistoryActions item={item} payable={canPay(item, st, isExpired)} onAgain={onAgain} />
+        <HistoryActions item={item} payable={canPay(item, st, isExpired)} onAgain={onAgain} onDelete={onDelete} />
       </td>
     </tr>
   );
 }
 
 /** 手机端的订单卡片渲染。跟 HistoryRow 字段一一对应,但堆叠成卡片。 */
-function HistoryCard({ item, now, onAgain }: { item: PurchaseHistory; now: number; onAgain?: (item: PurchaseHistory) => void }) {
+function HistoryCard({ item, now, onAgain, onDelete }: HistoryItemProps) {
   const { t } = useTranslation();
   const st = orderStatusView(item);
   const showCountdown = item.status === "success" && !!item.orderId && !st.paid && !st.closed;
@@ -421,7 +461,7 @@ function HistoryCard({ item, now, onAgain }: { item: PurchaseHistory; now: numbe
           )}
           <span className="ml-auto inline-flex items-center gap-2.5">
             {item.price?.withTax != null ? <HistoryPrice item={item} strike={isExpired} /> : null}
-            <HistoryActions item={item} payable={canPay(item, st, isExpired)} onAgain={onAgain} />
+            <HistoryActions item={item} payable={canPay(item, st, isExpired)} onAgain={onAgain} onDelete={onDelete} />
           </span>
         </div>
     </div>
@@ -479,8 +519,7 @@ function canPay(item: PurchaseHistory, st: { paid: boolean; closed: boolean }, i
   );
 }
 
-/** 操作列:只放要做的事 —— 待付款显示「支付」,失败显示「错误」详情,其余为「—」。 */
-function HistoryActions({ item, payable, onAgain }: { item: PurchaseHistory; payable: boolean; onAgain?: (item: PurchaseHistory) => void }) {
+function HistoryActions({ item, payable, onAgain, onDelete }: Omit<HistoryItemProps, "now"> & { payable: boolean }) {
   const { t } = useTranslation();
   // 再抢一单:带着这条记录的型号和配置打开新建任务弹窗(机房、数量在弹窗里确认),不直接下单。
   // 跳转由页面传入,这一行本身不依赖路由。
@@ -495,6 +534,16 @@ function HistoryActions({ item, payable, onAgain }: { item: PurchaseHistory; pay
         ? item.errorMessage && <ErrorDetail message={item.errorMessage} label={t("history.errorLink")} />
         : payable && <OrderPaymentButton compact accountId={item.accountId} orderId={Number(item.orderId)} managerUrl={item.orderUrl} />}
       {again}
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+        onClick={() => onDelete(item)}
+        title={t("history.deleteEntry")}
+        aria-label={t("history.deleteEntry")}
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </Button>
     </span>
   );
 }

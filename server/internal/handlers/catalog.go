@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/ovh-buy/server/internal/app"
+	"github.com/ovh-buy/server/internal/catalog"
+	"github.com/ovh-buy/server/internal/httpencoding"
 	"github.com/ovh-buy/server/internal/netfp"
 	"github.com/ovh-buy/server/internal/ovh"
 )
@@ -25,7 +30,21 @@ func catalogBaseURLForSubsidiary(sub string) string {
 	return ovh.CatalogBaseURLForSubsidiary(sub)
 }
 
-// GetCatalog GET /api/catalog?subsidiary=IE[&forceRefresh=true]
+// 只压缩公开目录和服务器列表，保持账户、订单等其他响应不变。
+func sendCatalogJSON(c *gin.Context, data []byte) {
+	c.Writer.Header().Add("Vary", "Accept-Encoding")
+	if len(data) >= 1024 && slices.Contains(httpencoding.Accepted(c.Request.Header.Values("Accept-Encoding")), "gzip") {
+		var buf bytes.Buffer
+		w, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if _, err := w.Write(data); err == nil && w.Close() == nil && buf.Len() < len(data) {
+			c.Header("Content-Encoding", "gzip")
+			data = buf.Bytes()
+		}
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
+}
+
+// GetCatalog GET /api/catalog?subsidiary=IE[&forceRefresh=true][&view=prices]
 // 返回 OVH 公开 eco catalog 的原始 JSON。优先走 SQLite 缓存（2 小时 TTL），
 // 缓存过期或带 forceRefresh=true 时才直连 OVH。
 func GetCatalog(state *app.State) gin.HandlerFunc {
@@ -54,6 +73,18 @@ func GetCatalog(state *app.State) gin.HandlerFunc {
 		region := ovh.SubsidiaryRegion(sub)
 		force := strings.EqualFold(c.Query("forceRefresh"), "true")
 
+		// 默认保留原 API。新旧客户端共用 SQLite 原文，过期回退也走同一套投影。
+		send := func(data []byte) {
+			if c.Query("view") == "prices" {
+				if prices, err := catalog.PriceView(data); err == nil {
+					data = prices
+				} else {
+					state.Logger.Warn("目录精简失败，返回原文: "+err.Error(), "catalog")
+				}
+			}
+			sendCatalogJSON(c, data)
+		}
+
 		// 1. 命中 SQLite 缓存且未过期 → 直接返回
 		if !force {
 			raw, ts, ok, err := state.DB.GetCatalog(sub)
@@ -61,7 +92,7 @@ func GetCatalog(state *app.State) gin.HandlerFunc {
 				age := time.Since(time.UnixMilli(ts))
 				if age < catalogTTL {
 					c.Header("X-Cache-Age-Seconds", strconv.FormatInt(int64(age.Seconds()), 10))
-					c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(raw))
+					send([]byte(raw))
 					return
 				}
 			}
@@ -80,7 +111,7 @@ func GetCatalog(state *app.State) gin.HandlerFunc {
 			// 拉失败时回退到 stale 缓存（如果有），比直接给 500 强
 			if raw, _, ok, _ := state.DB.GetCatalog(sub); ok {
 				c.Header("X-Cache-Warning", "stale (upstream fetch failed)")
-				c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(raw))
+				send([]byte(raw))
 				return
 			}
 			state.Logger.Error("catalog 拉取失败 "+sub+": "+err.Error(), "catalog")
@@ -101,7 +132,7 @@ func GetCatalog(state *app.State) gin.HandlerFunc {
 			// 给一份两小时前的目录也比让整个浏览页空掉强。
 			if raw, _, ok, _ := state.DB.GetCatalog(sub); ok {
 				c.Header("X-Cache-Warning", "stale (upstream returned "+strconv.Itoa(resp.StatusCode)+")")
-				c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(raw))
+				send([]byte(raw))
 				return
 			}
 			c.JSON(http.StatusBadGateway, gin.H{
@@ -119,6 +150,6 @@ func GetCatalog(state *app.State) gin.HandlerFunc {
 			state.Logger.Info(fmt.Sprintf("catalog %s(%s 站点) 已缓存 (%d KB)", sub, region, len(body)/1024), "catalog")
 		}
 		c.Header("X-Cache-Age-Seconds", "0")
-		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+		send(body)
 	}
 }

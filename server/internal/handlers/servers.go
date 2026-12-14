@@ -252,7 +252,12 @@ func GetServers(state *app.State) gin.HandlerFunc {
 		if usingExpiredCache {
 			c.Header("X-Cache-Warning", "Using expired cache ("+strconv.Itoa(cacheAgeMinutes)+" minutes old)")
 		}
-		c.JSON(http.StatusOK, resp)
+		data, err := json.Marshal(resp)
+		if err != nil {
+			c.AbortWithStatus(http.StatusInternalServerError)
+			return
+		}
+		sendCatalogJSON(c, data)
 	}
 }
 

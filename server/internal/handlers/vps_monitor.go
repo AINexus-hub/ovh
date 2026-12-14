@@ -184,6 +184,10 @@ func AddVPSSubscription(state *app.State) gin.HandlerFunc {
 		if body.MonitorWindows != nil {
 			monitorWindows = *body.MonitorWindows
 		}
+		if err := vps.ValidateStockSelection(monitorLinux, monitorWindows, body.AutoOrder && body.AutoOrderAccountID != "", body.OS); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": err.Error()})
+			return
+		}
 		notifyAvailable := true
 		if body.NotifyAvailable != nil {
 			notifyAvailable = *body.NotifyAvailable
@@ -407,6 +411,7 @@ func ManualCheckVPS(state *app.State) gin.HandlerFunc {
 		var body struct {
 			OvhSubsidiary string `json:"ovhSubsidiary"`
 			AccountID     string `json:"accountId"`
+			OS            string `json:"os"`
 		}
 		if !bindOptionalJSON(c, &body) {
 			return
@@ -416,7 +421,7 @@ func ManualCheckVPS(state *app.State) gin.HandlerFunc {
 		if body.OvhSubsidiary == "" {
 			body.OvhSubsidiary = vps.DefaultSubsidiary(state, body.AccountID)
 		}
-		result, err := vps.CheckVPSDCAvailability(state, planCode, body.OvhSubsidiary)
+		result, err := vps.CheckVPSDCAvailabilityContext(c.Request.Context(), state, planCode, body.OvhSubsidiary, body.OS, body.AccountID)
 		if err != nil {
 			// 区域 / 套餐配错属于用户输入问题:400 + 中文说明,不要 500,也不要静默空数据
 			var ce *vps.CheckError

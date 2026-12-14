@@ -13,7 +13,7 @@ import { isOrderable } from "@/lib/availability";
 import {
   Server, RefreshCw, Search, Bell, ShoppingCart, Cpu, MemoryStick, HardDrive, Wifi,
   Filter, MapPin, Globe, ArrowUpDown, ArrowUpNarrowWide, ArrowDownWideNarrow, ArrowDown, ChevronDown, Pencil, Save } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -116,7 +116,7 @@ function ServersPage() {
   const subsidiary = (activeAcc?.zone || accountSub || "IE").toUpperCase();
 
   // 单次拉取所选 subsidiary 的目录算价格（base plan + addon family 月费累加）
-  const catalogQ = useOvhCatalog(subsidiary);
+  const catalogQ = useOvhCatalog(subsidiary, !pageAccounts.isPending);
   const catalogIdx = useMemo(() => buildCatalogIndex(catalogQ.data), [catalogQ.data]);
   // 卡片显示价格用每台服务器的 catalog defaultOptions 算,跟详情对话框打开时的初始价格一致。
   // 旧的 buildPriceMap 走 FQN 维度前缀匹配,跟 catalog 默认值可能挑到不同 addon → 卡片价跟弹窗价对不上。
@@ -189,15 +189,12 @@ function ServersPage() {
             <Button
               variant="outline"
               onClick={() => {
-                // 一键刷三件套：目录强刷（清后端缓存）、catalog（价格）refetch、可用性 refetch
+                // 当前账户目录、价格和实时库存并行刷新。
                 q.forceRefresh();
                 catalogQ.refetch();
                 availQ.refetch();
               }}
-              // 只看手动刷新状态：q.isRefreshing 是 forceRefresh 期间的 mutation pending；
-              // *Q.isRefetching 是 refetch 后的状态。不引入 isFetching/isLoading，
-              // 这样首次加载的菊花不会显示在这个按钮上，避免误导。
-              disabled={q.isRefreshing || catalogQ.isRefetching || availQ.isRefetching}
+              disabled={pageAccounts.isPending || q.isFetching || catalogQ.isFetching || availQ.isFetching}
             >
               <RefreshCw
                 className={`w-4 h-4 ${
@@ -362,7 +359,7 @@ function ServersPage() {
               price={priceMap[srv.planCode]}
               priceLoading={catalogQ.isPending}
               subsidiary={subsidiary}
-              onView={() => setDetailPlanCode(srv.planCode)}
+              onView={setDetailPlanCode}
             />
           ))}
         </div>
@@ -392,7 +389,7 @@ function ServersPage() {
 }
 
 /** 服务器卡片 */
-function ServerCard({
+const ServerCard = memo(function ServerCard({
   server,
   realtimeDcMap,
   availError,
@@ -409,7 +406,7 @@ function ServerCard({
   /** 目录还在拉 → 显示"加载中";已拉完仍无价 → 显示"该子公司无报价" */
   priceLoading: boolean;
   subsidiary: string;
-  onView: () => void;
+  onView: (planCode: string) => void;
 }) {
   const { t } = useTranslation();
   const addMon = useAddToMonitor();
@@ -518,7 +515,7 @@ function ServerCard({
             <Bell className="w-3.5 h-3.5" />
             {t("servers.card.monitor")}
           </Button>
-          <Button size="sm" className="flex-1" onClick={onView}>
+          <Button size="sm" className="flex-1" onClick={() => onView(server.planCode)}>
             <ShoppingCart className="w-3.5 h-3.5" />
             {t("servers.card.snipe")}
           </Button>
@@ -526,7 +523,7 @@ function ServerCard({
       </CardContent>
     </Card>
   );
-}
+});
 
 /** 单行规格（icon + 文本） */
 function SpecRow({ icon, text }: { icon: React.ReactNode; text: string }) {
@@ -1218,7 +1215,7 @@ export function QueueEditDialog({ editing, onClose, onUnavailable }: { editing: 
   const q = useServers(true, editing?.accountId);
   const availQ = useAvailability(acc?.endpoint || undefined);
   const subsidiary = (acc?.zone || "IE").toUpperCase();
-  const catalogQ = useOvhCatalog(subsidiary);
+  const catalogQ = useOvhCatalog(subsidiary, !!editing && !accounts.isPending);
   const catalogIdx = useMemo(() => buildCatalogIndex(catalogQ.data), [catalogQ.data]);
   const list = useMemo(() => mergeStockPlans(q.data || [], availQ.data), [q.data, availQ.data]);
   const server = editing ? list.find((s) => s.planCode === editing.planCode) : undefined;

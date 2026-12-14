@@ -765,6 +765,10 @@ func recordSuccess(state *app.State, item *types.QueueItem, orderID, orderURL, e
 
 	for i := range state.History {
 		if state.History[i].TaskID == item.ID {
+			// 删除失败记录不应隐藏同一任务后来抢到的新订单。
+			if state.History[i].Status != "success" || state.History[i].OrderID != orderID {
+				state.History[i].Hidden = false
+			}
 			state.History[i].Status = "success"
 			state.History[i].AccountID = item.AccountID
 			state.History[i].Duration = item.Duration

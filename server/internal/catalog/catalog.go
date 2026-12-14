@@ -695,18 +695,23 @@ func LoadServerList(state *app.State, accountID string) ([]types.ServerPlan, int
 	}
 	result := []types.ServerPlan{}
 
-	// 并发预拉所有 plan 的 availabilities（这是循环里唯一的网络 IO）
-	// 96 个 plan × 200ms 串行 = 20 秒；改 15 并发 ≈ 1.5 秒
-	type availEntry struct {
-		availabilities []map[string]interface{}
-		failed         bool
+	// 目录刷新只需要各配置的机房信息。先按账户站点批量查一次，缺失型号再单独补查。
+	availByPlan := make(map[string][]types.Datacenter, len(plans))
+	if len(plans) > 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		bulk, err := ovh.ListPlanDatacenters(ctx, client, "")
+		cancel()
+		if err != nil {
+			state.Logger.Warn("批量获取目录库存失败，退回按型号查询: "+err.Error(), "")
+		} else {
+			availByPlan = bulk
+		}
 	}
-	availByPlan := make(map[string]*availEntry, len(plans))
 	var availMu sync.Mutex
 	planCodes := make([]string, 0, len(plans))
 	for _, planRaw := range plans {
 		if p, ok := planRaw.(map[string]interface{}); ok {
-			if pc := getString(p, "planCode", ""); pc != "" {
+			if pc := getString(p, "planCode", ""); pc != "" && len(availByPlan[pc]) == 0 {
 				planCodes = append(planCodes, pc)
 			}
 		}
@@ -722,19 +727,23 @@ func LoadServerList(state *app.State, accountID string) ([]types.ServerPlan, int
 		go func(planCode string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			// 库存接口官方免鉴权:不签名,不占账户鉴权额度
-			avs, err := ovh.GetAvailabilities(context.Background(), client, planCode)
-			if err != nil {
-				// 限流/瞬断退避重试一次,仍失败才计入失败数
-				time.Sleep(500 * time.Millisecond)
-				avs, err = ovh.GetAvailabilities(context.Background(), client, planCode)
+			// SDK 在发请求时会改写 Timeout，每个并发补查独占 client，复用 transport。
+			worker, err := ovh.IsolateClient(client)
+			var stock map[string][]types.Datacenter
+			if err == nil {
+				stock, err = ovh.ListPlanDatacenters(context.Background(), worker, planCode)
+				if err != nil {
+					time.Sleep(500 * time.Millisecond)
+					stock, err = ovh.ListPlanDatacenters(context.Background(), worker, planCode)
+				}
 			}
 			availMu.Lock()
 			if err != nil {
 				availFailed++
 				state.Logger.Warn(fmt.Sprintf("预拉 %s 的可用性失败: %s（该机型的机房列表将为空）", planCode, err.Error()), "")
+			} else {
+				availByPlan[planCode] = stock[planCode]
 			}
-			availByPlan[planCode] = &availEntry{availabilities: avs, failed: err != nil}
 			availMu.Unlock()
 		}(pc)
 	}
@@ -743,7 +752,7 @@ func LoadServerList(state *app.State, accountID string) ([]types.ServerPlan, int
 		state.Logger.Error(fmt.Sprintf("已并发预拉 %d 个 plan 的可用性，其中 %d 个失败，这份结果的机房数据不完整",
 			len(planCodes), availFailed), "")
 	} else {
-		state.Logger.Info(fmt.Sprintf("已并发预拉 %d 个 plan 的可用性", len(planCodes)), "")
+		state.Logger.Info(fmt.Sprintf("目录库存加载完成，单独查询 %d 个机型", len(planCodes)), "")
 	}
 
 	for _, planRaw := range plans {
@@ -756,28 +765,7 @@ func LoadServerList(state *app.State, accountID string) ([]types.ServerPlan, int
 			continue
 		}
 
-		// 从预拉结果取（保持串行解析以确保 1:1）
-		datacenters := []types.Datacenter{}
-		var availabilities []map[string]interface{}
-		stockStale := false
-		if entry, ok := availByPlan[planCode]; ok {
-			availabilities = entry.availabilities
-			stockStale = entry.failed
-		}
-		for _, item := range availabilities {
-			if dcsRaw, ok := item["datacenters"].([]interface{}); ok {
-				for _, dcRaw := range dcsRaw {
-					dc, ok := dcRaw.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					datacenters = append(datacenters, types.Datacenter{
-						Datacenter:   getString(dc, "datacenter", ""),
-						Availability: getString(dc, "availability", "unknown"),
-					})
-				}
-			}
-		}
+		datacenters, stockLoaded := availByPlan[planCode]
 		// 填充中文名/region
 		for i := range datacenters {
 			if name, area, ok := lookupDCName(datacenters[i].Datacenter); ok {
@@ -1042,7 +1030,7 @@ func LoadServerList(state *app.State, accountID string) ([]types.ServerPlan, int
 		if serverInfo.CPU == "N/A" {
 			extractCPUFromNames(plan, &serverInfo, state)
 		}
-		serverInfo.StockStale = stockStale
+		serverInfo.StockStale = !stockLoaded
 		result = append(result, serverInfo)
 	}
 

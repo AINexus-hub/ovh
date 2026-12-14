@@ -398,6 +398,23 @@ func RefreshOrderStatuses(state *app.State) gin.HandlerFunc {
 	}
 }
 
+// HidePurchaseHistoryEntry DELETE /api/purchase-history/:id
+func HidePurchaseHistoryEntry(state *app.State) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		found, err := state.HideHistoryEntry(c.Param("id"))
+		if err != nil {
+			state.Logger.Error("隐藏抢购历史失败: "+err.Error(), "queue")
+			c.JSON(http.StatusInternalServerError, gin.H{"status": "error"})
+			return
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"status": "error"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "success"})
+	}
+}
+
 // ClearPurchaseHistory DELETE /api/purchase-history
 func ClearPurchaseHistory(state *app.State) gin.HandlerFunc {
 	return func(c *gin.Context) {

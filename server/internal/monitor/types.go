@@ -2,12 +2,13 @@ package monitor
 
 import (
 	"fmt"
-	"github.com/ovh-buy/server/internal/price"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ovh-buy/server/internal/app"
+	"github.com/ovh-buy/server/internal/price"
 )
 
 // Monitor 服务器补货监控器
@@ -18,7 +19,7 @@ type Monitor struct {
 
 	subsMu        sync.Mutex
 	subscriptions []*Subscription
-	// saveMu 保存串行化。SaveToDB 是"拍快照 → 全表覆盖",
+	// saveMu 保存串行化。SaveToDB 是"拍快照 → 同步差异",
 	// 两个并发保存里晚拍快照的可能先落库,新数据被旧快照整表覆盖
 	// (实测 60 条订阅并发保存只剩 9~17 条)。必须包住整个"快照+写库"。
 	saveMu sync.Mutex
@@ -36,10 +37,6 @@ type Monitor struct {
 	// 重启后 LastStatus 是空的 → isFirstCheckOverall 判定为 true →
 	// 那一轮把"现在有货"当成初始存量吞掉,既不通知也不 auto-order。
 	// 用户重启一次程序,就正好错过一次补货。
-	// (VPS 那边每轮都存,是监控这边漏了。)
-	//
-	// 但也不能每轮无条件全表覆盖:最小检查间隔 5 秒,那是每 5 秒重写一次整张表。
-	// 所以只在真的有变化时落库。
 	dirty atomic.Bool
 
 	running       bool
@@ -215,13 +212,23 @@ func (s *Subscription) statusSnapshot() map[string]string {
 	return out
 }
 
-func (s *Subscription) replaceLastStatus(m map[string]string) {
-	if m == nil {
-		m = map[string]string{}
-	}
+func (s *Subscription) replaceLastStatus(m map[string]string) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if maps.Equal(s.LastStatus, m) {
+		return false
+	}
 	s.LastStatus = m
-	s.mu.Unlock()
+	return true
+}
+
+// 历史和状态分别标脏；通知后即使检查提前退出，也能保存已产生的历史。
+func (m *Monitor) recordHistory(s *Subscription, entries []HistoryEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	s.appendHistory(entries, maxHistorySize)
+	m.dirty.Store(true)
 }
 
 // appendHistory 追加历史并就地裁剪到 maxSize 条(旧的先丢)。

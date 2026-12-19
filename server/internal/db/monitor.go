@@ -175,34 +175,16 @@ func (db *DB) UpsertMonitorSubscription(s types.Subscription) error {
 	return nil
 }
 
-// ReplaceMonitorSubscriptions 全表覆盖
+var monitorTable = newSnapshotTable("monitor_subscriptions", func(r monitorSubRow) [2]string {
+	return [2]string{r.PlanCode, r.OptionsJSON}
+}, "plan_code", "options")
+
 func (db *DB) ReplaceMonitorSubscriptions(subs []types.Subscription) error {
-	tx, err := db.Beginx()
+	rows, err := encodeRows(subs, monitorSubToRow)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM monitor_subscriptions`); err != nil {
-		return err
-	}
-	for _, s := range subs {
-		r, err := monitorSubToRow(s)
-		if err != nil {
-			return err
-		}
-		_, err = tx.NamedExec(`
-			INSERT INTO monitor_subscriptions
-			(duration, plan_code, datacenters, notify_available, notify_unavailable, last_status,
-			 created_at, history, server_name, auto_order, quantity, auto_order_account_id, auto_pay, paused, options)
-			VALUES
-			(:duration, :plan_code, :datacenters, :notify_available, :notify_unavailable, :last_status,
-			 :created_at, :history, :server_name, :auto_order, :quantity, :auto_order_account_id, :auto_pay, :paused, :options)
-		`, r)
-		if err != nil {
-			return fmt.Errorf("insert monitor sub %s: %w", s.PlanCode, err)
-		}
-	}
-	return tx.Commit()
+	return monitorTable.replace(db, rows)
 }
 
 // DeleteMonitorSubscription 按 plan_code 删除

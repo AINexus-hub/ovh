@@ -501,8 +501,7 @@ func PurchaseServer(ctx context.Context, state *app.State, item *types.QueueItem
 	if item.Preorder {
 		orderedItem.Options = append([]string(nil), cart.options...)
 	}
-	recordSuccess(state, &orderedItem, orderID, orderURL, "", nil, couponWarning)
-	recordTimingToHistory(state, item.ID, item.CreatedAt, tl)
+	recordSuccess(state, &orderedItem, orderID, orderURL, "", nil, couponWarning, tl)
 	state.Logger.Info("[耗时] "+item.PlanCode+"@"+item.Datacenter+" 抢购成功 "+tl.String(), "purchase")
 
 	// 异步补:从 /me/order/{orderID} 读 expirationDate + 价格,写回 history
@@ -753,18 +752,29 @@ func extract(v interface{}) *float64 {
 	return nil
 }
 
-func recordSuccess(state *app.State, item *types.QueueItem, orderID, orderURL, expirationTime string, priceInfo *types.PriceInfo, couponWarning string) {
-	// 锁内只改内存,SaveHistory 在锁外 —— 它自己会拿 HistoryMu(快照),
-	// Go mutex 不可重入,持锁同步调它(c419176 引入)首次下单成功即死锁全队列
+func saveHistoryChange(state *app.State, id string) {
+	if id == "" {
+		return
+	}
+	if err := state.SaveHistoryEntry(id); err != nil {
+		state.Logger.Error("保存订单历史失败: "+err.Error(), "purchase")
+	}
+}
+
+func recordSuccess(state *app.State, item *types.QueueItem, orderID, orderURL, expirationTime string, priceInfo *types.PriceInfo, couponWarning string, tl *timeline) {
 	state.HistoryMu.Lock()
+	var saved *types.PurchaseHistoryEntry
 	defer func() {
+		applyTiming(saved, item.CreatedAt, tl)
+		id := saved.ID
 		state.HistoryMu.Unlock()
-		_ = state.SaveHistory()
+		saveHistoryChange(state, id)
 	}()
 	now := types.NowISO()
 
 	for i := range state.History {
 		if state.History[i].TaskID == item.ID {
+			saved = &state.History[i]
 			// 删除失败记录不应隐藏同一任务后来抢到的新订单。
 			if state.History[i].Status != "success" || state.History[i].OrderID != orderID {
 				state.History[i].Hidden = false
@@ -812,6 +822,7 @@ func recordSuccess(state *app.State, item *types.QueueItem, orderID, orderURL, e
 		entry.Price = priceInfo
 	}
 	state.History = append(state.History, entry)
+	saved = &state.History[len(state.History)-1]
 	state.Logger.Info("创建抢购历史(成功) 任务ID: "+item.ID, "purchase")
 }
 
@@ -820,10 +831,11 @@ func recordFailure(state *app.State, item *types.QueueItem, errMsg string) {
 }
 
 func recordFailureStatus(state *app.State, item *types.QueueItem, errMsg, status string) {
+	var id string
 	state.HistoryMu.Lock()
 	defer func() {
 		state.HistoryMu.Unlock()
-		_ = state.SaveHistory()
+		saveHistoryChange(state, id)
 	}()
 	now := types.NowISO()
 
@@ -832,6 +844,7 @@ func recordFailureStatus(state *app.State, item *types.QueueItem, errMsg, status
 			if state.History[i].Status == "success" && state.History[i].OrderID != "" {
 				return
 			}
+			id = state.History[i].ID
 			state.History[i].Status = status
 			state.History[i].AccountID = item.AccountID
 			state.History[i].Duration = item.Duration
@@ -861,6 +874,7 @@ func recordFailureStatus(state *app.State, item *types.QueueItem, errMsg, status
 		AttemptCount: item.RetryCount,
 	}
 	state.History = append(state.History, entry)
+	id = entry.ID
 	state.Logger.Info("创建抢购历史(失败) 任务ID: "+item.ID, "purchase")
 }
 
@@ -946,12 +960,11 @@ func backfillOrderDetail(state *app.State, client *ovhsdk.Client, taskID, orderI
 		return
 	}
 
+	var id string
 	state.HistoryMu.Lock()
-	// defer 先 Unlock 再 Save:SaveHistory 内部拿 HistoryMu(快照),
-	// 持锁调它 = 同 goroutine 不可重入死锁(跟 recordSuccess 同型 bug)
 	defer func() {
 		state.HistoryMu.Unlock()
-		_ = state.SaveHistory()
+		saveHistoryChange(state, id)
 	}()
 	for i := range state.History {
 		if state.History[i].TaskID != taskID {
@@ -976,6 +989,7 @@ func backfillOrderDetail(state *app.State, client *ovhsdk.Client, taskID, orderI
 			changed = true
 		}
 		if changed {
+			id = state.History[i].ID
 			state.Logger.Info(fmt.Sprintf("补全订单 %s 详情: 过期时间=%q 价格=%v",
 				orderID, expirationTime, priceInfo != nil), "purchase")
 		}

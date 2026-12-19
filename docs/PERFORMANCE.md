@@ -9,7 +9,7 @@
 3. URL、正文、静态请求头、签名前缀提前构造。结账发送时只更新时间戳和 SHA1 签名,每份预构造请求只允许发送一次。
 4. 同账户、同型号的并发库存查询合并,最多复用 100ms 的只读观察,保留最初检测时间。来自监控的原始库存会在目录处理、验价及消息通知之前直达队列任务的 channel 信箱。
 5. 已预装的无货任务可被库存信号立即唤醒,不等下一次重试定时器。最多 64 个独立任务同时执行,覆盖单次最大 60 个任务,没有原来每 10 个任务之间的整批等待。
-6. 监控已验价的配置直接整批入队,不再经本机 HTTP 和重复验价。新任务先持久化才能执行;已有任务的发送热路径不访问数据库。
+6. 监控已验价的配置直接整批入队,不再经本机 HTTP 和重复验价。新任务先持久化才能执行。结账前仍需通过数据库登记防重复和额度。
 7. 日志、历史记录、队列终态及通知在请求发出之后处理,不会把非必要操作放在发送之前。订单成功记录仍可靠保存,不为降低数字而取消关键结果持久化。
 
 ## 连接与生命周期
@@ -42,6 +42,12 @@
 
 监控检查间隔可选择 1–3600 秒,默认仍为 5 秒。轮次按起点计算间隔,不再固定叠加“请求耗时 + 检查间隔”。OVH 的库存缓存和限流仍会影响实际探测频率。
 
+## 数据库与调度观察
+
+队列变更和 worker 退出会唤醒调度器，每秒保留一次恢复和漏信号兜底。结账前登记仍在 SQLite 中持久化。
+
+`GET /api/system/metrics` 的 `database` 字段提供当前进程累计指标。`checkoutClaim` 是结账登记的完整调用耗时，包含连接池等待、SQLite 等待和执行时间。`snapshotSync` 是快照差异同步的耗时，不包含事务外的 JSON 编码。`rowWrite` 统计队列新增、更新、删除及历史单条写入的完整调用耗时。各项的 `buckets` 与 `bucketUpperMicros` 对应，每个桶独立计数，最后一个桶代表超过最大边界。可由桶计数估算分位数，不能得出精确值。`checkoutRejected` 统计无错误但因已有登记或额度限制而未认领的次数，`checkoutBusyErrors` 统计最终返回的 busy 错误，`snapshotBusyRetries` 统计快照同步重试次数，`snapshotRetryMicros` 只记录重试间隔中的睡眠时间。`poolWaitCount` 和 `poolWaitMicros` 是整个连接池的累计等待次数和微秒数，不等于 SQLite 锁等待。驱动内部成功等待写锁不会单独计数。`walBytes` 反映采样时 WAL 文件大小，`walAvailable` 表示是否成功读取状态。这些指标重启后清零，不主动执行 checkpoint。
+
 ## 部署与验证
 
 账户必须继续使用所属的 EU / CA / US API 站点,不能为了就近切换到不兼容的站点。选择部署位置时,在候选 VPS 上测相同 API 及相同代理出口的 RTT;控制台所在机房、OVH API 站点和目标服务器的库存机房是三个不同概念。迁移服务还需要实际部署环境和访问权限,代码优化不会自动搬迁现有实例。
@@ -54,7 +60,10 @@ go test -race -short ./...
 go vet ./...
 go test ./internal/ovh ./internal/purchase -run 'TestPreparedCheckoutLocalWriteLatency|TestQueueSignalDispatchesPrebuiltCheckoutImmediately' -count=1 -v
 go test ./internal/ovh -run '^$' -bench '^BenchmarkPreparedCheckout$' -benchtime=200x
+OVH_CONTENTION_TEST=1 go test ./internal/db -run '^TestHistoryClaimContention$' -count=1 -v
 ```
+
+数据库竞争测试在旧式整表重写和单行更新持锁后，各额外等待 1 毫秒，刻意增加结账登记与持锁事务的重叠。旧路径逐行执行 SQL，单行路径使用当前 UPSERT。`concurrent_upsert` 另用实际 `UpsertHistory` 与登记并发启动，不加延迟，也不保证两次写入必然重叠。每组 101 次，检查登记持久化数量；结果不代表生产环境的竞争概率或稳定的 P99。
 
 本机 TCP 测试的分位数用于验证代码路径,不能作为跨地区生产环境的性能证明。生产环境用实际 `dispatch` 记录检查预装命中率、连接复用及写出耗时。
 

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/ovh-buy/server/internal/types"
 )
@@ -156,38 +157,26 @@ func (db *DB) ListHistory() ([]types.PurchaseHistoryEntry, error) {
 	return out, nil
 }
 
-// ReplaceHistory 全表覆盖（保留 ReplaceX API 一致）
+var historyTable = newSnapshotTable("history", func(r historyRow) string { return r.ID }, "id")
+
 func (db *DB) ReplaceHistory(items []types.PurchaseHistoryEntry) error {
-	tx, err := db.Beginx()
+	rows, err := encodeRows(items, historyToRow)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM history`); err != nil {
-		return fmt.Errorf("clear history: %w", err)
+	return historyTable.replace(db, rows)
+}
+
+// UpsertHistory 按历史 ID 写入。VPS 的多笔订单可能共享同一个 TaskID。
+func (db *DB) UpsertHistory(item types.PurchaseHistoryEntry) (resultErr error) {
+	started := time.Now()
+	defer func() { db.rowWriteMetrics.observe(started, resultErr) }()
+	r, err := historyToRow(item)
+	if err != nil {
+		return err
 	}
-	for _, h := range items {
-		r, err := historyToRow(h)
-		if err != nil {
-			return err
-		}
-		_, err = tx.NamedExec(`
-			INSERT INTO history
-			(id, account_id, task_id, duration, plan_code, datacenter, options, status, order_id, order_url,
-			 error_message, purchase_time, attempt_count, expiration_time, retraction_time, price,
-			 order_status, order_status_at, timing, total_ms, coupon_warning,
-			 detection_to_write_us, prewarmed, connection_reused, wait_ms, hidden)
-			VALUES
-			(:id, :account_id, :task_id, :duration, :plan_code, :datacenter, :options, :status, :order_id, :order_url,
-			 :error_message, :purchase_time, :attempt_count, :expiration_time, :retraction_time, :price,
-			 :order_status, :order_status_at, :timing, :total_ms, :coupon_warning,
-			 :detection_to_write_us, :prewarmed, :connection_reused, :wait_ms, :hidden)
-		`, r)
-		if err != nil {
-			return fmt.Errorf("insert history %s: %w", h.ID, err)
-		}
-	}
-	return tx.Commit()
+	_, err = db.NamedExec(historyTable.upsertSQL, r)
+	return err
 }
 
 // ClearHistory 清空历史

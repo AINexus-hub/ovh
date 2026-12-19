@@ -22,6 +22,39 @@ const { Route: ServersRoute } = await server.ssrLoadModule("/src/routes/servers.
 const { hasStockWithOption } = await server.ssrLoadModule("/src/hooks/use-availability.ts");
 const { comparePrices } = await server.ssrLoadModule("/src/lib/money.ts");
 
+test("installation password cache ends after 12 hours or earlier at OVH expiry", async () => {
+  const { installCacheUntil } = await server.ssrLoadModule("/src/components/account/InstallMail.tsx");
+  const now = Date.parse("2026-12-16T22:38:00Z");
+  assert.equal(installCacheUntil(now, Date.parse("2026-12-23T22:38:00Z")), Date.parse("2026-12-17T10:38:00Z"));
+  assert.equal(installCacheUntil(now, now + 60000), now + 60000);
+  assert.equal(installCacheUntil(now, now - 1), now - 1);
+});
+
+test("installation email uses the SSH default only when appropriate and keeps cached passwords masked", async () => {
+  const { InstallMail } = await server.ssrLoadModule("/src/components/account/InstallMail.tsx");
+  const render = (extra, entry) => renderToStaticMarkup(createElement(InstallMail, {
+    info: { kind: "vps", region: "US", user: "ubuntu", ipv4: "192.0.2.10", ...extra }, entry,
+    retrieve() { assert.fail("render must not request a password"); },
+  }));
+  assert.match(render({}), /ssh -p 22 ubuntu@192\.0\.2\.10/);
+  assert.match(render({ sshPort: 2202 }), /ssh -p 2202 ubuntu@192\.0\.2\.10/);
+  const windows = render({ os: "Windows Server", user: "custom" });
+  assert.doesNotMatch(windows, /ssh -p/);
+  assert.match(windows, /192\.0\.2\.10:3389/);
+  assert.match(windows, /KVM/);
+  assert.match(render({ user: "Administrator" }), /192\.0\.2\.10:3389/);
+  assert.match(render({ rdpPort: 3390, ipv4: undefined, ipv6: "2001:db8::1" }), /\[2001:db8::1\]:3390/);
+  assert.doesNotMatch(render({ kind: "dedicated", rdp: true }), /KVM|ssh -p/);
+  const entry = { status: "ready", until: Date.now() + 60_000, password: { secret: "fixture-only", expiration: "2099-01-01T00:00:00Z" } };
+  const manual = render({ region: "CA" }, entry);
+  assert.doesNotMatch(manual, /••••|fixture-only|获取密码<\/button>|Get password<\/button>/);
+  assert.match(manual, /CA 区|CA links/);
+  const cached = render({}, entry);
+  assert.match(cached, /••••/);
+  assert.doesNotMatch(cached, /fixture-only/);
+  assert.doesNotMatch(render({}, { ...entry, until: 1 }), /••••|fixture-only/);
+});
+
 test("default account's configured subsidiary selects the price catalog", () => {
   const client = new QueryClient();
   client.setQueryData(["accounts", "list"], [{ id: "us", endpoint: "ovh-us", zone: "US", isDefault: true }]);

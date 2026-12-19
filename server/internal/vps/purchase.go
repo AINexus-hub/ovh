@@ -487,7 +487,7 @@ func recordVPSPurchase(state *app.State, sub types.VPSSubscription, dcCode strin
 	}
 	state.History = append(state.History, entry)
 	state.HistoryMu.Unlock()
-	return state.SaveHistory()
+	return state.SaveHistoryEntry(entry.ID)
 }
 
 // autoOrderOnRestock 补货时自动下单。

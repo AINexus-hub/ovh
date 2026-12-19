@@ -366,6 +366,7 @@ func GetCreditBalance(state *app.State) gin.HandlerFunc {
 // GetEmailHistory GET /api/ovh/account/email-history
 func GetEmailHistory(state *app.State) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
 		client, err := ovhClientFor(state, c)
 		if err != nil {
 			noOVHRespAccount(c)
@@ -390,6 +391,13 @@ func GetEmailHistory(state *app.State) gin.HandlerFunc {
 			return "/me/notification/email/history/" + idToString(k)
 		}, 10)
 		list := collectDetails(state, c, details, failed, firstErr, "邮件", "account_management")
+		for _, mail := range list {
+			subject, _ := mail["subject"].(string)
+			body, _ := mail["body"].(string)
+			if info := parseInstallMail(subject, body); info != nil {
+				mail["installation"] = info
+			}
+		}
 		// 口径:请求了 max 封、失败 failed 封。len(ids) 是账户的全量历史(可能上千),
 		// 写成"总共"会让人以为差额是丢了,其实是我们主动只取最近 max 封。
 		state.Logger.Info(fmt.Sprintf("成功获取 %d 封邮件(本次请求最近 %d 封,失败 %d 封;账户历史共 %d 封)",

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -23,8 +24,15 @@ var schemaSQL string
 // DB 包装 *sqlx.DB，所有表的 CRUD 方法都挂在它上面（按文件分散）
 type DB struct {
 	*sqlx.DB
-	Path   string
-	Driver string // 当前实际使用的 driver 名（"sqlite3" / "sqlite"），便于日志展示
+	Path                string
+	Driver              string // 当前实际使用的 driver 名（"sqlite3" / "sqlite"），便于日志展示
+	checkoutMetrics     operationMetrics
+	checkoutBusyErrors  atomic.Uint64
+	checkoutRejected    atomic.Uint64
+	snapshotMetrics     operationMetrics
+	rowWriteMetrics     operationMetrics
+	snapshotBusyRetries atomic.Uint64
+	snapshotRetryNanos  atomic.Uint64
 }
 
 // Open 打开 SQLite 数据库，启动时调一次。

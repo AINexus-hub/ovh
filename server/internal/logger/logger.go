@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -14,19 +15,17 @@ import (
 	"github.com/ovh-buy/server/internal/types"
 )
 
-const (
-	maxLogs        = 1000
-	writeThreshold = 10
-)
+const maxLogs = 1000
 
 // Logger 内存累积 + 批量刷盘 + 控制台输出
 type Logger struct {
-	flushMu      sync.Mutex
-	mu           sync.Mutex
-	entries      []types.LogEntry
-	writeCounter int
-	logsFile     string
-	stdlog       *slog.Logger
+	flushMu  sync.Mutex
+	mu       sync.Mutex
+	entries  []types.LogEntry
+	oldest   int // 环满后，下一个覆盖位置也是最老条目
+	dirty    bool
+	logsFile string
+	stdlog   *slog.Logger
 }
 
 // New 创建 logger
@@ -35,7 +34,6 @@ func New(logsFile string, console *slog.Logger) *Logger {
 		console = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}
 	l := &Logger{
-		entries:  make([]types.LogEntry, 0, maxLogs),
 		logsFile: logsFile,
 		stdlog:   console,
 	}
@@ -56,11 +54,15 @@ func (l *Logger) Load() {
 	if len(existing) > maxLogs {
 		existing = existing[len(existing)-maxLogs:]
 	}
-	l.entries = existing
+	l.entries = append(make([]types.LogEntry, 0, maxLogs), existing...)
+	l.oldest = 0
 }
 
 // Add 添加一条日志
 func (l *Logger) Add(level, message, source string) {
+	if level == "DEBUG" && !l.stdlog.Enabled(context.Background(), slog.LevelDebug) {
+		return
+	}
 	if source == "" {
 		source = "system"
 	}
@@ -73,15 +75,17 @@ func (l *Logger) Add(level, message, source string) {
 	}
 
 	l.mu.Lock()
-	l.entries = append(l.entries, entry)
-	if len(l.entries) > maxLogs {
-		l.entries = l.entries[len(l.entries)-maxLogs:]
+	if len(l.entries) < maxLogs {
+		l.entries = append(l.entries, entry)
+	} else {
+		l.entries[l.oldest] = entry
+		l.oldest = (l.oldest + 1) % maxLogs
 	}
-	l.writeCounter++
-	shouldWrite := l.writeCounter >= writeThreshold || level == "ERROR"
+	l.dirty = true
 	l.mu.Unlock()
 
-	if shouldWrite {
+	// 普通日志由后台定时合并；错误仍立即持久化。
+	if level == "ERROR" {
 		l.Flush()
 	}
 
@@ -105,20 +109,22 @@ func (l *Logger) Warn(msg, source string)  { l.Add("WARNING", msg, source) }
 func (l *Logger) Error(msg, source string) { l.Add("ERROR", msg, source) }
 func (l *Logger) Debug(msg, source string) { l.Add("DEBUG", msg, source) }
 
-// Flush 强制刷盘
+// Flush 仅在有新增日志时写快照。并发追加会重新置脏，失败也在下次重试。
 func (l *Logger) Flush() {
 	l.flushMu.Lock()
 	defer l.flushMu.Unlock()
 	l.mu.Lock()
-	snapshot := make([]types.LogEntry, len(l.entries))
-	copy(snapshot, l.entries)
-	writes := l.writeCounter
-	l.writeCounter = 0
+	if !l.dirty {
+		l.mu.Unlock()
+		return
+	}
+	snapshot := l.snapshotLocked()
+	l.dirty = false
 	l.mu.Unlock()
 	if err := storage.WriteJSON(l.logsFile, snapshot); err != nil {
 		l.stdlog.Error("write logs file", "err", err)
 		l.mu.Lock()
-		l.writeCounter += writes
+		l.dirty = true
 		l.mu.Unlock()
 	}
 }
@@ -127,9 +133,13 @@ func (l *Logger) Flush() {
 func (l *Logger) Snapshot() []types.LogEntry {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	cp := make([]types.LogEntry, len(l.entries))
-	copy(cp, l.entries)
-	return cp
+	return l.snapshotLocked()
+}
+
+func (l *Logger) snapshotLocked() []types.LogEntry {
+	cp := make([]types.LogEntry, 0, len(l.entries))
+	cp = append(cp, l.entries[l.oldest:]...)
+	return append(cp, l.entries[:l.oldest]...)
 }
 
 // Clear 清空所有日志（含文件）
@@ -141,8 +151,10 @@ func (l *Logger) Clear() error {
 	if err := storage.WriteJSON(l.logsFile, []types.LogEntry{}); err != nil {
 		return err
 	}
+	clear(l.entries)
 	l.entries = l.entries[:0]
-	l.writeCounter = 0
+	l.oldest = 0
+	l.dirty = false
 	return nil
 }
 

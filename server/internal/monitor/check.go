@@ -431,8 +431,8 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 	monitoredDCs := cfg.Datacenters
 	m.prepareMonitorTargets(sub, cfg, currentAvailability)
 
-	m.state.Logger.Info(fmt.Sprintf("订阅 %s - 监控数据中心: %v", planCode, monitoredDCs), "monitor")
-	m.state.Logger.Info(fmt.Sprintf("订阅 %s - 当前发现 %d 个配置组合", planCode, len(currentAvailability)), "monitor")
+	m.state.Logger.Debug(fmt.Sprintf("订阅 %s - 监控数据中心: %v", planCode, monitoredDCs), "monitor")
+	m.state.Logger.Debug(fmt.Sprintf("订阅 %s - 当前发现 %d 个配置组合", planCode, len(currentAvailability)), "monitor")
 
 	for configKey, configData := range currentAvailability {
 		if !m.checkCurrent(sub, cfg) {
@@ -466,7 +466,7 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 		configDisplay := memory + " + " + storage
 
 		configTraceID := uuid.NewString()
-		m.state.Logger.Info(fmt.Sprintf("检查配置: %s [config-trace:%s]", configDisplay, configTraceID), "monitor")
+		m.state.Logger.Debug(fmt.Sprintf("检查配置: %s [config-trace:%s]", configDisplay, configTraceID), "monitor")
 
 		configInfo := map[string]interface{}{
 			"memory":  memory,
@@ -542,10 +542,10 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 					priceCheckResults[dc] = [3]interface{}{ok, errMsg, transient}
 					pcMu.Unlock()
 					if ok {
-						m.state.Logger.Info(fmt.Sprintf("%s@%s [%s] 价格校验通过 [config-trace:%s]",
+						m.state.Logger.Debug(fmt.Sprintf("%s@%s [%s] 价格校验通过 [config-trace:%s]",
 							planCode, dc, configDisplay, configTraceID), "monitor")
 					} else {
-						m.state.Logger.Info(fmt.Sprintf("%s@%s [%s] 价格校验失败，原因: %s [config-trace:%s]",
+						m.state.Logger.Debug(fmt.Sprintf("%s@%s [%s] 价格校验失败，原因: %s [config-trace:%s]",
 							planCode, dc, configDisplay, errMsg, configTraceID), "monitor")
 					}
 				}(dc)
@@ -581,11 +581,11 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 						actualStatus = "price_check_failed"
 						priceCheckFailed = true
 						priceCheckError = errStr
-						m.state.Logger.Info(fmt.Sprintf("%s@%s [%s] 可用性显示有货但价格校验失败，原因: %s，标记为price_check_failed",
+						m.state.Logger.Debug(fmt.Sprintf("%s@%s [%s] 可用性显示有货但价格校验失败，原因: %s，标记为price_check_failed",
 							planCode, dc, configDisplay, errStr), "monitor")
 					} else {
 						actualStatus = "available"
-						m.state.Logger.Info(fmt.Sprintf("%s@%s [%s] 可用性有货且价格校验通过，确认有货",
+						m.state.Logger.Debug(fmt.Sprintf("%s@%s [%s] 可用性有货且价格校验通过，确认有货",
 							planCode, dc, configDisplay), "monitor")
 					}
 				} else {
@@ -692,7 +692,7 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 		for _, n := range notifications {
 			if !n.notify {
 				// 关闭消息提醒仍保存状态变化,最近补货时间不能依赖通知开关。
-				sub.appendHistory([]HistoryEntry{{Timestamp: n.detectedTime, Datacenter: n.dc, Status: n.status, ChangeType: n.changeType, OldStatus: n.oldStatusJSON(), Config: copyMap(configInfo)}}, maxHistorySize)
+				m.recordHistory(sub, []HistoryEntry{{Timestamp: n.detectedTime, Datacenter: n.dc, Status: n.status, ChangeType: n.changeType, OldStatus: n.oldStatusJSON(), Config: copyMap(configInfo)}})
 				continue
 			}
 			switch n.changeType {
@@ -835,7 +835,7 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 					Config:     configInfo,
 				})
 			}
-			sub.appendHistory(entries, maxHistorySize)
+			m.recordHistory(sub, entries)
 		}
 
 		// 价格校验失败通知
@@ -853,14 +853,14 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 			}
 			m.SendAvailabilityAlert(planCode, n.dc, "unavailable", "price_check_failed",
 				configInfoFailed, cfg.ServerName, "", n.priceCheckError, traceID, n.configTraceID, n.detectedTime)
-			sub.appendHistory([]HistoryEntry{{
+			m.recordHistory(sub, []HistoryEntry{{
 				Timestamp:  m.nowBeijing().Format(time.RFC3339Nano),
 				Datacenter: n.dc,
 				Status:     "price_check_failed",
 				ChangeType: "price_check_failed",
 				OldStatus:  n.oldStatusJSON(),
 				Config:     configInfo,
-			}}, maxHistorySize)
+			}})
 		}
 
 		// 下架聚合通知
@@ -898,7 +898,7 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 					Config:     configInfo,
 				})
 			}
-			sub.appendHistory(entries, maxHistorySize)
+			m.recordHistory(sub, entries)
 		}
 	}
 
@@ -912,10 +912,9 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 	if !m.checkCurrent(sub, cfg) {
 		return
 	}
-	sub.replaceLastStatus(lastStatus)
-	// 状态动过就标脏,循环末尾统一落一次库。不标的话 LastStatus 只活在内存里,
-	// 重启后当次有货会被当成"初始存量"吞掉(既不通知也不自动下单)。
-	m.dirty.Store(true)
+	if sub.replaceLastStatus(lastStatus) {
+		m.dirty.Store(true)
+	}
 }
 
 func containsString(list []string, s string) bool {

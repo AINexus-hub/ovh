@@ -11,10 +11,22 @@ func (s *State) RestoreCompletedQueue() error {
 	if err := s.SaveBlocked("queue"); err != nil {
 		return err
 	}
+	// 兜底检查只关心仍存在的未完成任务，避免每秒为全部旧订单建索引。
 	ordered := map[string]bool{}
+	s.QueueMu.Lock()
+	for i := range s.Queue {
+		if item := &s.Queue[i]; item.Status != "completed" && item.ID != "" {
+			ordered[item.ID] = false
+		}
+	}
+	s.QueueMu.Unlock()
+	if len(ordered) == 0 {
+		return nil
+	}
 	s.HistoryMu.Lock()
-	for _, h := range s.History {
-		if h.TaskID != "" && h.Status == "success" && h.OrderID != "" {
+	for i := range s.History {
+		h := &s.History[i]
+		if _, exists := ordered[h.TaskID]; exists && h.Status == "success" && h.OrderID != "" {
 			ordered[h.TaskID] = true
 		}
 	}

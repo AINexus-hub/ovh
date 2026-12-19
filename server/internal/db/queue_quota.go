@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/ovh-buy/server/internal/types"
 )
@@ -24,7 +25,17 @@ func (db *DB) QueueQuota(item types.QueueItem) (QueueQuota, error) {
 }
 
 // Reserve the group slot and the task's durable checkout guard in one transaction.
-func (db *DB) ClaimQueueOrder(item types.QueueItem) (bool, error) {
+func (db *DB) ClaimQueueOrder(item types.QueueItem) (won bool, claimErr error) {
+	started := time.Now()
+	defer func() {
+		db.checkoutMetrics.observe(started, claimErr)
+		if claimErr == nil && !won {
+			db.checkoutRejected.Add(1)
+		}
+		if sqliteBusy(claimErr) {
+			db.checkoutBusyErrors.Add(1)
+		}
+	}()
 	if item.OrderGroup == "" {
 		return db.ClaimQueueCheckout(item.ID)
 	}

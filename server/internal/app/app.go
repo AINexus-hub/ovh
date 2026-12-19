@@ -400,20 +400,8 @@ func (s *State) CountPurchase() (success, failed int) {
 	return
 }
 
-// Save* 系列都是"拍内存快照 → 全表 DELETE+INSERT"。
-//
-// 快照和写库必须在同一把锁里,否则并发调用会丢数据:
-// A 拍快照(60 条)→ B 拍快照(59 条)→ B 先写库 → A 后写库,
-// 库里最后是 A 那份也就罢了 —— 真实情况是 goroutine 调度随机,
-// 晚拍的快照经常先落库,新数据被旧快照整表覆盖。
-//
-// 实测(internal/app 的并发测试):一边追加 60 条历史一边并发触发保存,
-// 库里最后只剩 19~35 条,丢一半以上。而代码里有八处 `go state.SaveHistory()`
-// 是 fire-and-forget 调用的,批量抢购时会同时触发 —— 抢到的订单记录
-// 就这么没了,重启后历史里查无此单。
-//
-// 每类数据一把独立的保存锁:历史和队列互不阻塞。
-// 注意这把锁必须包住整个"快照+写库",而不只是写库。
+// SaveQueue 同步队列集合，仅写差异。单行写与集合保存共用保存锁，
+// 必须在锁内重新取快照，避免旧快照覆盖新状态或复活已删除的任务。
 func (s *State) SaveQueue() error {
 	defer s.WakeQueue()
 	if err := s.SaveBlocked("queue"); err != nil {
@@ -426,6 +414,38 @@ func (s *State) SaveQueue() error {
 	copy(cp, s.Queue)
 	s.QueueMu.Unlock()
 	return s.DB.ReplaceQueue(cp)
+}
+
+// SaveQueueItem 只写当前行，已删除的任务不会被迟到的 worker 重新创建。
+func (s *State) SaveQueueItem(id string) error {
+	return s.syncQueueItem(id, false)
+}
+
+// SaveQueueDeletion 在保存锁内重新确认任务不存在，避免误删同 ID 的新任务。
+func (s *State) SaveQueueDeletion(id string) error {
+	return s.syncQueueItem(id, true)
+}
+
+func (s *State) syncQueueItem(id string, deleteMissing bool) error {
+	defer s.WakeQueue()
+	if err := s.SaveBlocked("queue"); err != nil {
+		return err
+	}
+	s.saveQueueMu.Lock()
+	defer s.saveQueueMu.Unlock()
+	s.QueueMu.Lock()
+	for i := range s.Queue {
+		if s.Queue[i].ID == id {
+			item := s.Queue[i]
+			s.QueueMu.Unlock()
+			return s.DB.UpsertQueueItem(item)
+		}
+	}
+	s.QueueMu.Unlock()
+	if deleteMissing {
+		return s.DB.DeleteQueueItem(id)
+	}
+	return nil
 }
 
 // MarkLoadFailed 记下某张表启动时没读出来,之后禁止覆盖写它。
@@ -533,7 +553,7 @@ func (s *State) enqueueItems(items []types.QueueItem, prepend, automatic bool) e
 		next = append(append(next, s.Queue...), items...)
 	}
 	// 与 SaveQueue 相同的锁顺序;提交前不让处理器读取待入队任务。
-	if err := s.DB.ReplaceQueue(next); err != nil {
+	if err := s.DB.InsertQueue(items); err != nil {
 		return err
 	}
 	s.Queue = next
@@ -593,7 +613,7 @@ func (s *State) UpdateQueueItem(id, datacenter string, options []string, retryIn
 		next[i].LastCheckTime = 0
 		next[i].OrderPhase = ""
 		next[i].UpdatedAt = types.NowISO()
-		if err := s.DB.ReplaceQueue(next); err != nil {
+		if err := s.DB.UpsertQueueItem(next[i]); err != nil {
 			return err
 		}
 		s.Queue = next
@@ -658,7 +678,26 @@ func (s *State) UnregisterTaskCancel(id string) {
 	}
 }
 
-// SaveHistory 把内存中 History 整表覆盖写入 SQLite
+// SaveHistoryEntry 按历史 ID 重新取最新值，和清空、隐藏操作串行化。
+func (s *State) SaveHistoryEntry(id string) error {
+	if err := s.SaveBlocked("history"); err != nil {
+		return err
+	}
+	s.saveHistoryMu.Lock()
+	defer s.saveHistoryMu.Unlock()
+	s.HistoryMu.Lock()
+	for i := len(s.History) - 1; i >= 0; i-- {
+		if s.History[i].ID == id {
+			entry := s.History[i]
+			s.HistoryMu.Unlock()
+			return s.DB.UpsertHistory(entry)
+		}
+	}
+	s.HistoryMu.Unlock()
+	return nil
+}
+
+// SaveHistory 仅在需要同步整个集合（如清空或显式保存）时使用。
 func (s *State) SaveHistory() error {
 	if err := s.SaveBlocked("history"); err != nil {
 		return err
@@ -688,9 +727,8 @@ func (s *State) HideHistoryEntry(id string) (bool, error) {
 		}
 		if !entry.Hidden {
 			// 记录可能刚写进内存、还没落库，一起保存而不是只 UPDATE 磁盘上的行。
-			items := append([]types.PurchaseHistoryEntry(nil), s.History...)
-			items[i].Hidden = true
-			if err := s.DB.ReplaceHistory(items); err != nil {
+			entry.Hidden = true
+			if err := s.DB.UpsertHistory(entry); err != nil {
 				return false, err
 			}
 			s.History[i].Hidden = true

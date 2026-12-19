@@ -132,57 +132,61 @@ func processQueueLoop(loopCtx context.Context, state *app.State, purchase func(c
 		done   chan struct{}
 	}
 	active := map[string]worker{}
-	ticker := time.NewTicker(100 * time.Millisecond)
+	// 队列变更和 worker 退出会主动唤醒；定时检查保留恢复和漏信号兜底。
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	nextRestore := time.Time{}
+	restore := true
 	for ctx.Err() == nil {
 		if state.SaveBlocked("history") == nil && state.SaveBlocked("queue") == nil {
-			if !time.Now().Before(nextRestore) {
+			if restore {
 				if err := state.RestoreCompletedQueue(); err != nil {
 					state.Logger.Error("修复已下单任务失败: "+err.Error(), "queue")
 				}
-				nextRestore = time.Now().Add(time.Second)
+				restore = false
 			}
-			state.QueueMu.Lock()
-			items := append([]types.QueueItem(nil), state.Queue...)
-			state.QueueMu.Unlock()
-			sort.SliceStable(items, func(i, j int) bool {
-				if items[i].QuickOrder != items[j].QuickOrder {
-					return items[i].QuickOrder
-				}
-				return items[i].CreatedAt > items[j].CreatedAt
-			})
-			running := map[string]bool{}
-			allIDs := map[string]bool{}
-			for _, item := range items {
-				allIDs[item.ID] = true
-				if item.Status == "running" {
-					running[item.ID] = true
-				}
-			}
+			// 先回收已退出的 worker，再取队列快照。快照之后退出的由下一次唤醒处理。
 			for id, w := range active {
 				select {
 				case <-w.done:
 					delete(active, id)
 				default:
-					if !running[id] {
-						w.cancel()
-					}
+				}
+			}
+			var pending []types.QueueItem
+			state.QueueMu.Lock()
+			running := make(map[string]bool, len(state.Queue))
+			for i := range state.Queue {
+				item := &state.Queue[i]
+				running[item.ID] = item.Status == "running"
+				if _, busy := active[item.ID]; !busy && running[item.ID] && len(active) < maxConcurrentTasks {
+					pending = append(pending, *item)
+				}
+			}
+			state.QueueMu.Unlock()
+			for id, w := range active {
+				if !running[id] {
+					w.cancel()
 				}
 			}
 			state.DeletedTaskIDsMu.Lock()
 			for id := range state.DeletedTaskIDs {
-				if _, busy := active[id]; !allIDs[id] && !busy {
+				_, exists := running[id]
+				if _, busy := active[id]; !exists && !busy {
 					delete(state.DeletedTaskIDs, id)
 				}
 			}
 			state.DeletedTaskIDsMu.Unlock()
-			// 一次下单最多扇出 60 个任务;64 个独立 worker 覆盖整批且限制资源占用。
-			for _, item := range items {
-				if !running[item.ID] || state.IsTaskDeleted(item.ID) {
-					continue
-				}
-				if _, ok := active[item.ID]; ok {
+			// 仅对待启动的任务排队，保持快速下单优先和相同时间的原顺序。
+			if len(pending) > 1 {
+				sort.SliceStable(pending, func(i, j int) bool {
+					if pending[i].QuickOrder != pending[j].QuickOrder {
+						return pending[i].QuickOrder
+					}
+					return pending[i].CreatedAt > pending[j].CreatedAt
+				})
+			}
+			for _, item := range pending {
+				if _, busy := active[item.ID]; busy || state.IsTaskDeleted(item.ID) {
 					continue
 				}
 				if len(active) >= maxConcurrentTasks {
@@ -194,7 +198,10 @@ func processQueueLoop(loopCtx context.Context, state *app.State, purchase func(c
 				wg.Add(1)
 				go func(item types.QueueItem) {
 					defer wg.Done()
-					defer close(done)
+					defer func() {
+						close(done)
+						state.WakeQueue()
+					}()
 					defer stop()
 					if !item.Preorder || item.PreorderWaitStock {
 						defer stocks.subscribe(stockWatchAccount(state, item.AccountID), item.PlanCode)()
@@ -211,6 +218,7 @@ func processQueueLoop(loopCtx context.Context, state *app.State, purchase func(c
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			restore = true
 		case <-state.QueueChanges():
 		}
 	}

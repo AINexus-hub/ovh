@@ -75,7 +75,7 @@ func pauseQueueTask(state *app.State, id string) (types.QueueItem, error) {
 	if found == nil {
 		return types.QueueItem{}, app.ErrQueueNotFound
 	}
-	if err := errors.Join(blockErr, state.SaveQueue()); err != nil {
+	if err := errors.Join(blockErr, state.SaveQueueItem(id)); err != nil {
 		return *found, fmt.Errorf("已在本次运行中暂停，但没能写进数据库，重启后会恢复原状态：%w", err)
 	}
 	return *found, nil

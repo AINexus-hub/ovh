@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ovh-buy/server/internal/app"
 	"github.com/ovh-buy/server/internal/ovh"
 	"github.com/ovh-buy/server/internal/types"
 )
@@ -174,32 +173,20 @@ func LastTimings() map[string]lastTiming {
 	return out
 }
 
-// recordTimingToHistory 把这一单的阶段耗时写进历史记录。
-// 独立成一个函数而不是塞进 recordSuccess:成功路径上 recordSuccess 有两条分支
-// (更新已有条目 / 新建条目),在两处各写一遍迟早会漏一处。
-func recordTimingToHistory(state *app.State, taskID, createdAt string, t *timeline) {
+// applyTiming 在持有 HistoryMu 时补齐耗时，随成功记录一次提交。
+func applyTiming(entry *types.PurchaseHistoryEntry, createdAt string, t *timeline) {
 	if t == nil || len(t.items) == 0 {
 		return
 	}
-	state.HistoryMu.Lock()
-	defer func() {
-		state.HistoryMu.Unlock()
-		_ = state.SaveHistory() // 同步:耗时数据丢了不影响下单,但排查慢在哪全靠它
-	}()
-	for i := range state.History {
-		if state.History[i].TaskID == taskID {
-			state.History[i].Timing = t.entries()
-			state.History[i].TotalMs = t.total().Milliseconds()
-			if d := t.dispatch; d != nil && d.WroteRequest {
-				state.History[i].DetectionToWriteUs = d.DetectionToWriteUS
-				state.History[i].Prewarmed = d.Prewarmed
-				state.History[i].ConnectionReused = d.ConnectionReused
-			}
-			if created, ok := types.ParseTS(createdAt); ok {
-				state.History[i].WaitMs = time.Since(created).Milliseconds()
-			}
-			return
-		}
+	entry.Timing = t.entries()
+	entry.TotalMs = t.total().Milliseconds()
+	if d := t.dispatch; d != nil && d.WroteRequest {
+		entry.DetectionToWriteUs = d.DetectionToWriteUS
+		entry.Prewarmed = d.Prewarmed
+		entry.ConnectionReused = d.ConnectionReused
+	}
+	if created, ok := types.ParseTS(createdAt); ok {
+		entry.WaitMs = time.Since(created).Milliseconds()
 	}
 }
 

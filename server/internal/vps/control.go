@@ -1,6 +1,9 @@
 package vps
 
 import (
+	"maps"
+	"reflect"
+
 	"github.com/ovh-buy/server/internal/app"
 	"github.com/ovh-buy/server/internal/types"
 )
@@ -27,6 +30,11 @@ func saveObservation(state *app.State, snapshot *types.VPSSubscription) error {
 	for i := range state.VPSSubscriptions {
 		live := &state.VPSSubscriptions[i]
 		if live.ID == snapshot.ID && live.Revision == snapshot.Revision {
+			// 满 100 条后长度不再变化，仍要比较内容，不能漏掉滚动历史。
+			if maps.Equal(live.LastStatus, snapshot.LastStatus) && reflect.DeepEqual(live.History, snapshot.History) {
+				state.VPSSubsMu.Unlock()
+				return nil
+			}
 			previous, found = *live, true
 			live.LastStatus, live.History = snapshot.LastStatus, snapshot.History
 			break

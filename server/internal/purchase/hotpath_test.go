@@ -57,6 +57,50 @@ func TestQueueDoesNotWaitForBatchBarrier(t *testing.T) {
 	close(release)
 }
 
+// Worker 退出后立即补位，无需等待定时兜底。
+func TestQueueWorkerExitWakesScheduler(t *testing.T) {
+	state := queueCompletionState(t)
+	for i := 0; i < maxConcurrentTasks+1; i++ {
+		state.Queue = append(state.Queue, types.QueueItem{ID: fmt.Sprint(i), PlanCode: "plan", Status: "running", RetryInterval: 60})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	entered := make(chan string, maxConcurrentTasks+1)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		processQueueLoop(ctx, state, func(ctx context.Context, _ *app.State, item *types.QueueItem) Outcome {
+			entered <- item.ID
+			select {
+			case <-release:
+				return Outcome{Cancelled: true}
+			case <-ctx.Done():
+				return Outcome{Cancelled: true}
+			}
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	for i := 0; i < maxConcurrentTasks; i++ {
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("workers did not start")
+		}
+	}
+	// Prevent completed workers from restarting, while leaving one queued task running.
+	state.QueueMu.Lock()
+	for i := 0; i < maxConcurrentTasks; i++ {
+		state.Queue[i].Status = "paused"
+	}
+	state.QueueMu.Unlock()
+	close(release)
+	select {
+	case <-entered:
+	case <-time.After(700 * time.Millisecond):
+		t.Fatal("worker exit did not wake scheduler")
+	}
+}
+
 // 暂停空闲 worker 后,即使收到迟到库存信号也不能再次调用购买入口。
 func TestPausedWorkerRejectsLateStockSignal(t *testing.T) {
 	state := queueCompletionState(t)
@@ -204,6 +248,27 @@ func hotFixture(t *testing.T) (*app.State, *atomic.Int32, *atomic.Int32, *atomic
 	return state, &carts, &checkouts, &stock
 }
 
+// 成功返回时订单详情仍在异步回填。先验证回填已提交，再关闭假 API 和临时库。
+func waitForHotOrderStatus(t *testing.T, state *app.State, taskID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		rows, err := state.DB.ListHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.TaskID == taskID && row.OrderID == "123" && row.OrderStatus == "notPaid" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("missing persisted order status for task %q", taskID)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // 已预装的任务接到库存信号后只能发 checkout,不会重新建车、查库存或改硬件。
 func TestPreparedCartIsReusedOnStockSignal(t *testing.T) {
 	state, carts, checkouts, stock := hotFixture(t)
@@ -226,6 +291,7 @@ func TestPreparedCartIsReusedOnStockSignal(t *testing.T) {
 		t.Fatal(timing)
 	}
 	t.Logf("prepared full purchase dispatch over real local TCP: %dus", timing.Dispatch.DetectionToWriteUS)
+	waitForHotOrderStatus(t, state, item.ID)
 }
 
 func TestPreparedSessionCannotKeepOldPaymentOrHardwareIntent(t *testing.T) {
@@ -297,6 +363,7 @@ func TestPreparedPreorderDoesNotPinUnselectedHardwareWhenStockVariantChanges(t *
 	if !out.Success || carts.Load() != 2 || checkouts.Load() != 1 {
 		t.Fatal("old inferred hardware became an explicit constraint", out, carts.Load(), checkouts.Load())
 	}
+	waitForHotOrderStatus(t, state, item.ID)
 }
 
 // 配置过期或账户出站 client 失效时,旧购物车不得被继续使用。
@@ -417,4 +484,5 @@ func TestQueueSignalDispatchesPrebuiltCheckoutImmediately(t *testing.T) {
 		t.Fatal(carts.Load(), checkouts.Load(), timing)
 	}
 	t.Logf("channel + worker + prepared checkout + local TCP write: %dus reused=%t", timing.Dispatch.DetectionToWriteUS, timing.Dispatch.ConnectionReused)
+	waitForHotOrderStatus(t, state, "signal-worker")
 }

@@ -286,8 +286,8 @@ func confirmResolvedOrder(state *app.State, client *ovhsdk.Client, target resolv
 	if err := state.DB.MarkQueueOrder(item, "ordered"); err != nil {
 		state.Logger.Error("已核实订单,但总量登记未更新: "+err.Error(), "purchase")
 	}
-	recordSuccess(state, &item, orderID, "", "", nil, "")
-	_ = state.SaveQueue()
+	recordSuccess(state, &item, orderID, "", "", nil, "", nil)
+	saveTaskState(state, item.ID)
 	go backfillOrderDetail(state, client, item.ID, orderID)
 	if item.AutoPay {
 		// 与正常成功路径一致:请求了自动付款也要核对是否真的扣上了

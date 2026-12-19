@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/ovh-buy/server/internal/types"
 )
@@ -135,41 +136,50 @@ func (db *DB) ListQueue() ([]types.QueueItem, error) {
 	return out, nil
 }
 
-// ReplaceQueue 用给定列表覆盖整张表（事务内 DELETE + 批量 INSERT）。
-// 与原 storage.WriteJSON 语义对齐。
+var queueTable = newSnapshotTable("queue", func(r queueRow) string { return r.ID }, "id")
+
 func (db *DB) ReplaceQueue(items []types.QueueItem) error {
+	rows, err := encodeRows(items, queueItemToRow)
+	if err != nil {
+		return err
+	}
+	return queueTable.replace(db, rows)
+}
+
+// InsertQueue 只插入本次新任务；已有 ID 必须使整批失败，不能覆盖原任务。
+func (db *DB) InsertQueue(items []types.QueueItem) (resultErr error) {
+	started := time.Now()
+	defer func() { db.rowWriteMetrics.observe(started, resultErr) }()
+	rows, err := encodeRows(items, queueItemToRow)
+	if err != nil {
+		return err
+	}
 	tx, err := db.Beginx()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM queue`); err != nil {
-		return fmt.Errorf("clear queue: %w", err)
-	}
-	for _, q := range items {
-		r, err := queueItemToRow(q)
-		if err != nil {
-			return err
-		}
-		_, err = tx.NamedExec(`
-			INSERT INTO queue
-			(id, account_id, duration, plan_code, datacenter, options, status, created_at, updated_at,
-			 retry_interval, retry_count, failure_count, max_retries, last_check_time,
-			 quick_order, priority, from_telegram, config_sniper_task_id, auto_pay, preorder, preorder_wait_stock, coupon, order_group, group_limit, stop_reason)
-			VALUES
-			(:id, :account_id, :duration, :plan_code, :datacenter, :options, :status, :created_at, :updated_at,
-			 :retry_interval, :retry_count, :failure_count, :max_retries, :last_check_time,
-			 :quick_order, :priority, :from_telegram, :config_sniper_task_id, :auto_pay, :preorder, :preorder_wait_stock, :coupon, :order_group, :group_limit, :stop_reason)
-		`, r)
-		if err != nil {
-			return fmt.Errorf("insert queue %s: %w", q.ID, err)
-		}
+	if err = execRows(tx, queueTable.insertSQL, rows); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
 
+func (db *DB) UpsertQueueItem(item types.QueueItem) (resultErr error) {
+	started := time.Now()
+	defer func() { db.rowWriteMetrics.observe(started, resultErr) }()
+	r, err := queueItemToRow(item)
+	if err != nil {
+		return err
+	}
+	_, err = db.NamedExec(queueTable.upsertSQL, r)
+	return err
+}
+
 // DeleteQueueItem 按 id 删除单条
-func (db *DB) DeleteQueueItem(id string) error {
+func (db *DB) DeleteQueueItem(id string) (resultErr error) {
+	started := time.Now()
+	defer func() { db.rowWriteMetrics.observe(started, resultErr) }()
 	_, err := db.Exec(`DELETE FROM queue WHERE id = ?`, id)
 	return err
 }

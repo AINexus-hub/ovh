@@ -3,6 +3,7 @@ package monitor
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/ovh-buy/server/internal/types"
 )
@@ -150,9 +151,18 @@ func (m *Monitor) LoadFromDB() {
 	m.state.Logger.Info("已加载订阅", "monitor")
 }
 
+// 保存前取走标记，保存过程中产生的新变化留给下一轮；失败也必须重试。
+func (m *Monitor) flushChanges() {
+	if m.dirty.Swap(false) {
+		if err := m.SaveToDB(); err != nil {
+			m.dirty.Store(true)
+		}
+	}
+}
+
 // SaveToDB 把订阅 + known_servers 写回 SQLite
 func (m *Monitor) SaveToDB() error {
-	// 保存串行化:和 app.State.Save* 同一个问题 —— "拍快照 → 全表覆盖",
+	// 保存串行化:和 app.State.Save* 同一个问题 —— "拍快照 → 同步差异",
 	// 两个并发保存里晚拍快照的可能先落库,新数据被旧快照整表覆盖。
 	// 实测 60 条订阅并发保存,库里只剩 9~17 条。
 	// 六个 HTTP 调用点(增/删/改/批量添加)会并发进来。
@@ -178,6 +188,7 @@ func (m *Monitor) SaveToDB() error {
 		m.state.Logger.Error("保存监控订阅失败: "+err.Error(), "monitor")
 		return err
 	}
+	slices.Sort(known) // 固定 map 遍历顺序，避免相同集合产生不同 JSON。
 	if err := m.state.DB.SetKV("monitor_known_servers", known); err != nil {
 		m.state.Logger.Error("保存已知服务器失败: "+err.Error(), "monitor")
 		return err

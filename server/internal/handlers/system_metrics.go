@@ -61,7 +61,7 @@ func GetSystemMetrics(state *app.State) gin.HandlerFunc {
 			uptimeSec = info.Uptime
 		}
 
-		c.JSON(http.StatusOK, gin.H{
+		response := gin.H{
 			"cpu": gin.H{
 				"percent": cpuPct,
 				"cores":   cores,
@@ -82,6 +82,10 @@ func GetSystemMetrics(state *app.State) gin.HandlerFunc {
 				"platform":  platform,
 				"uptimeSec": uptimeSec,
 			},
-		})
+		}
+		if state.DB != nil {
+			response["database"] = state.DB.Metrics()
+		}
+		c.JSON(http.StatusOK, response)
 	}
 }

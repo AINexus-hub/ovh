@@ -3,10 +3,16 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 
-	_ "modernc.org/sqlite" // 注册 driver "sqlite"
+	"modernc.org/sqlite" // 注册 driver "sqlite"
 )
+
+func sqliteBusy(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == 5 // SQLITE_BUSY, including extended codes
+}
 
 // driverName modernc.org/sqlite 注册的 driver 名
 const driverName = "sqlite"

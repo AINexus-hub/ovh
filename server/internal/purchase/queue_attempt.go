@@ -85,7 +85,7 @@ func runQueueAttempt(ctx context.Context, state *app.State, it types.QueueItem, 
 			}
 		}
 		state.QueueMu.Unlock()
-		_ = state.SaveQueue()
+		saveTaskState(state, it.ID)
 		return outcome
 	}
 	if outcome.PauseTask {
@@ -104,7 +104,7 @@ func runQueueAttempt(ctx context.Context, state *app.State, it types.QueueItem, 
 		if outcome.Reason != "" {
 			recordFailureStatus(state, &snapshot, outcome.Reason, "uncertain")
 		}
-		_ = state.SaveQueue()
+		saveTaskState(state, it.ID)
 		state.Logger.Info("任务已暂停(结账结果不确定,等人工确认): "+it.PlanCode, "queue")
 		return outcome
 	}
@@ -127,7 +127,7 @@ func runQueueAttempt(ctx context.Context, state *app.State, it types.QueueItem, 
 		state.QueueMu.Unlock()
 		// 成功即落库,不等轮末:checkout 成功到 SaveQueue 之间崩溃的话,
 		// 重启后任务复活再买一台(真金白银)。失败轮不落 —— 高频且可重建
-		_ = state.SaveQueue()
+		saveTaskState(state, it.ID)
 		if finalRetry == 1 {
 			state.Logger.Info("首次尝试购买成功: "+it.PlanCode, "queue")
 		} else {
@@ -194,6 +194,7 @@ func runQueueAttempt(ctx context.Context, state *app.State, it types.QueueItem, 
 		}
 	}
 	state.QueueMu.Unlock()
+	saveTaskState(state, it.ID)
 	// 任务死了必须告诉用户。
 	//
 	// 以前这里只写日志:成功会 Broadcast 一条通知,失败终止却完全静默 ——
@@ -207,6 +208,12 @@ func runQueueAttempt(ctx context.Context, state *app.State, it types.QueueItem, 
 	state.Logger.Warn(fmt.Sprintf("任务 %s (%s @ %s) 置为 failed：%s",
 		it.ID, it.PlanCode, it.Datacenter, stopReason), "queue")
 	return outcome
+}
+
+func saveTaskState(state *app.State, id string) {
+	if err := state.SaveQueueItem(id); err != nil {
+		state.Logger.Error("保存任务状态失败: "+err.Error(), "queue")
+	}
 }
 
 func setOrderPhase(state *app.State, id, phase string) {

@@ -46,6 +46,7 @@ var namespaces = []string{
 	"vps",
 	"order",
 	"me",
+	"secret",
 	"services",
 	"support",
 	"auth",
@@ -279,6 +280,8 @@ var usedEndpoints = []string{
 	"GET /me/ovhAccount/{ovhAccountId}",
 	"POST /me/ovhAccount/{ovhAccountId}/creditOrder",
 	"GET /me/notification/email/history",
+	"GET /me/notification/email/history/{id}",
+	"POST /secret/retrieve",
 	"GET /me/order",
 	"GET /me/order/{orderId}",
 	"GET /me/order/{orderId}/details",
@@ -344,6 +347,9 @@ func collect(t *testing.T) baseline {
 	out := baseline{}
 	for region := range regions {
 		for _, ns := range namespaces {
+			if region == "CA" && ns == "secret" { // CA has no /secret.json (HTTP 404).
+				continue
+			}
 			doc, err := fetchSchema(region, ns)
 			if err != nil {
 				t.Fatalf("拉取 %s/%s 失败: %v", region, ns, err)

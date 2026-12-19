@@ -423,7 +423,7 @@ func deleteQueueTask(state *app.State, id string) string {
 	state.MarkTaskDeleted(it.ID)
 	state.Queue = append(state.Queue[:idx], state.Queue[idx+1:]...)
 	state.QueueMu.Unlock()
-	if err := errors.Join(blockErr, state.SaveQueue()); err != nil {
+	if err := errors.Join(blockErr, state.SaveQueueDeletion(id)); err != nil {
 		return "已移除，但未能写入数据库，重启后会重新出现：" + err.Error()
 	}
 	state.Logger.Info("Telegram 删除任务 "+id, "telegram")

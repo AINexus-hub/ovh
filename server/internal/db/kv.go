@@ -34,7 +34,7 @@ func (db *DB) SetKV(key string, v interface{}) error {
 	}
 	_, err = db.Exec(
 		`INSERT INTO kv(key, value) VALUES(?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE kv.value IS NOT excluded.value`,
 		key, string(raw),
 	)
 	if err != nil {

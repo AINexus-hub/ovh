@@ -1,6 +1,8 @@
 import { OfficialChat } from "@/components/support/OfficialChat";
 import { SupportTickets } from "@/components/support/SupportTickets";
 import { OrderPaymentButton } from "@/components/account/OrderPaymentButton";
+import { InstallMail, useInstallPasswords } from "@/components/account/InstallMail";
+import { Input } from "@/components/ui/input";
 import { WalletActions } from "@/components/account/WalletActions";
 import { createFileRoute } from "@tanstack/react-router";
 import { User, Mail, RefreshCw, FileText, Inbox, ShieldCheck, ShoppingBag, ExternalLink, Wallet, MapPin, Globe, type LucideIcon } from "lucide-react";
@@ -79,7 +81,7 @@ function AccountPage() {
           <TabsTrigger value="chat">{t("liveChat.title")}</TabsTrigger>
         </TabsList>
         <TabsContent value="emails">
-          <EmailsTab key={accountId} />
+          <EmailsTab key={accountId} accountId={accountId} />
         </TabsContent>
         <TabsContent value="orders">
           <OrdersTab key={accountId} />
@@ -287,14 +289,29 @@ function WalletCard({ accountId, currency }: { accountId: string; currency?: str
   );
 }
 
-function EmailsTab() {
+function EmailsTab({ accountId }: { accountId: string }) {
   const { t } = useTranslation();
   const emails = useEmails();
-  const [selected, setSelected] = useState<EmailHistoryEntry | null>(null);
+  const passwords = useInstallPasswords(accountId);
+  const [category, setCategory] = useState<"all" | "install" | "other">("all");
+  const [kind, setKind] = useState<"all" | "vps" | "dedicated">("all");
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState<number>();
+  const items = emails.data?.items ?? [];
+  const installs = items.filter((e) => e.installation);
+  const needle = search.trim().toLowerCase();
+  const filtered = items.filter((e) => {
+    if (category === "all") return true;
+    const info = e.installation;
+    if (category === "other") return !info;
+    return info && (kind === "all" || info.kind === kind) &&
+      [info.host, info.ipv4, info.ipv6, e.subject].some((s) => s?.toLowerCase().includes(needle));
+  });
+  const selected = filtered.find((e) => e.id === selectedId);
   // 窄屏下列表和详情上下排列:点邮件后自动滚到详情,不用自己往下翻
   const detailRef = useRef<HTMLDivElement>(null);
   const pick = (e: EmailHistoryEntry) => {
-    setSelected(e);
+    setSelectedId(e.id);
     if (window.matchMedia("(max-width: 1023px)").matches) {
       requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     }
@@ -304,7 +321,7 @@ function EmailsTab() {
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <Card className="overflow-hidden">
         <div className="px-4 py-3 border-b border-border flex items-center justify-between">
-          <span className="text-sm font-semibold">{t("account.emailList")}</span>
+          <span className="text-sm font-semibold">{t("account.emailList")} <span className="text-xs font-normal text-muted-foreground">{t("account.mailScope")}</span></span>
           <Button variant="outline" size="sm" onClick={() => emails.refetch()} disabled={emails.isFetching}>
             <RefreshCw className={`w-3.5 h-3.5 ${emails.isFetching ? "animate-spin" : ""}`} />
             {t("common.refresh")}
@@ -340,10 +357,37 @@ function EmailsTab() {
             <EmptyState illustration="mail" title={t("account.noEmails")} />
           )
         ) : (
-          <div className="max-h-[500px] overflow-y-auto">
+          <>
+            <div className="space-y-2 border-b border-border px-3 py-2">
+              <div className="flex flex-wrap gap-1">
+                {([
+                  ["all", t("common.all"), items.length],
+                  ["install", t("account.mailInstall"), installs.length],
+                  ["other", t("account.mailOther"), items.length - installs.length],
+                ] as const).map(([value, label, count]) => (
+                  <Button key={value} variant={category === value ? "secondary" : "ghost"} size="sm" className="px-2 aria-pressed:text-primary" aria-pressed={category === value}
+                    onClick={() => { setCategory(value); setSelectedId(undefined); setKind("all"); setSearch(""); }}>
+                    {label} <span className="tabular-nums">{count}</span>
+                  </Button>
+                ))}
+              </div>
+              {category === "install" && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <select className="h-9 rounded-md border border-border bg-background px-2 text-xs" aria-label={t("account.mailKind")} value={kind}
+                    onChange={(event) => { setKind(event.target.value as typeof kind); setSelectedId(undefined); }}>
+                    <option value="all">{t("account.mailKind")}</option>
+                    <option value="vps">VPS</option>
+                    <option value="dedicated">{t("account.mailDedicated")}</option>
+                  </select>
+                  <Input type="search" className="min-w-32 flex-1" placeholder={t("account.mailSearch")} aria-label={t("account.mailSearch")} value={search}
+                    onChange={(event) => { setSearch(event.target.value); setSelectedId(undefined); }} />
+                </div>
+              )}
+            </div>
             <PartialNotice failedCount={emails.data?.failedCount || 0} what={t("account.emailsTab")} className="m-3" />
-            <div className="divide-y divide-border">
-            {(emails.data?.items || []).map((e) => (
+            <div className="max-h-[500px] overflow-y-auto divide-y divide-border" key={category + kind}>
+            {!filtered.length && <EmptyState illustration="mail" title={t("account.mailNoMatch")} />}
+            {filtered.map((e) => (
               <button
                 key={e.id}
                 type="button"
@@ -354,14 +398,14 @@ function EmailsTab() {
                 }
               >
                 <div className="flex items-center gap-2 mb-1">
-                  <Mail className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
-                  <p className="text-[13px] font-medium truncate">{e.subject}</p>
+                  {e.installation ? <Chip tone="info">{e.installation.kind === "vps" ? "VPS" : t("account.mailDedicated")}</Chip> : <Mail className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />}
+                  <p className="text-[13px] font-medium truncate" title={e.subject}>{category === "install" && e.installation?.host || e.subject}</p>
                 </div>
-                <p className="text-[11px] text-muted-foreground">{fmtDateTime(e.date)}</p>
+                <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{category === "install" && (e.installation?.ipv4 || e.installation?.ipv6) && `${e.installation.ipv4 || e.installation.ipv6} · `}{fmtDateTime(e.date)}</p>
               </button>
             ))}
             </div>
-          </div>
+          </>
         )}
       </Card>
 
@@ -375,6 +419,9 @@ function EmailsTab() {
             <>
               <p className="mb-1 text-base font-semibold [overflow-wrap:anywhere]">{selected.subject}</p>
               <p className="text-[12px] text-muted-foreground mb-4">{fmtDateTime(selected.date)}</p>
+              {selected.installation && (
+                <InstallMail key={selected.id} info={selected.installation} entry={passwords.cache.get(selected.id)} retrieve={() => passwords.retrieve(selected.id)} />
+              )}
               <pre className="max-h-[400px] max-w-full overflow-y-auto whitespace-pre-wrap rounded-xl bg-muted/50 p-4 font-sans text-base leading-7 text-foreground [overflow-wrap:anywhere]">
                 {selected.body}
               </pre>

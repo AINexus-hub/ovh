@@ -70,7 +70,7 @@ func RefreshOrderStatuses(state *app.State, force bool) int {
 	state.HistoryMu.Unlock()
 
 	now := time.Now()
-	updated := 0
+	var changedIDs []string
 	for _, t := range targets {
 		// 这两处以前用 time.Parse(time.RFC3339, ...) 解 NowISO 写出来的时间戳,
 		// 而 NowISO 不带时区 → 每次都解析失败 → `err == nil &&` 短路 → 两个节流
@@ -95,13 +95,13 @@ func RefreshOrderStatuses(state *app.State, force bool) int {
 			continue
 		}
 		if applyOrderStatus(state, t.entryID, status) {
-			updated++
+			changedIDs = append(changedIDs, t.entryID)
 		}
 	}
-	if updated > 0 {
-		go state.SaveHistory()
+	for _, id := range changedIDs {
+		saveHistoryChange(state, id)
 	}
-	return updated
+	return len(changedIDs)
 }
 
 // applyOrderStatus 写回一条历史的状态。状态变了才算"更新"(日志用),

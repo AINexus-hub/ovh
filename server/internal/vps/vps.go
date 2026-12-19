@@ -223,7 +223,7 @@ func CheckVPSDCAvailabilityContext(ctx context.Context, state *app.State, planCo
 	}
 	fullURL := u + "?" + params.Encode()
 
-	state.Logger.Info(fmt.Sprintf("检查VPS可用性: %s (subsidiary: %s, 站点: %s)", planCode, sub, RegionLabel(region)), "vps_monitor")
+	state.Logger.Debug(fmt.Sprintf("检查VPS可用性: %s (subsidiary: %s, 站点: %s)", planCode, sub, RegionLabel(region)), "vps_monitor")
 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	req.Header.Set("accept", "application/json")
@@ -264,7 +264,7 @@ func CheckVPSDCAvailabilityContext(ctx context.Context, state *app.State, planCo
 		// 200 但没有 datacenters 字段:结构变了,别当成"无货"吞掉
 		return nil, &CheckError{Msg: fmt.Sprintf("%s 返回里没有 datacenters 字段: %s", RegionLabel(region), bodySnippet(body)), Retryable: true}
 	}
-	state.Logger.Info("VPS "+planCode+" 数据中心信息获取成功 ("+sub+")", "vps_monitor")
+	state.Logger.Debug("VPS "+planCode+" 数据中心信息获取成功 ("+sub+")", "vps_monitor")
 	return data, nil
 }
 
@@ -468,7 +468,7 @@ func monitorLoopGen(ctx context.Context, state *app.State, gen int64) {
 		state.VPSSubsMu.Unlock()
 
 		if len(subs) > 0 {
-			state.Logger.Info(fmt.Sprintf("开始检查 %d 个VPS订阅...", len(subs)), "vps_monitor")
+			state.Logger.Debug(fmt.Sprintf("开始检查 %d 个VPS订阅...", len(subs)), "vps_monitor")
 			for idx := range subs {
 				isRunning = stillMine(gen)
 				if !isRunning {
@@ -477,12 +477,12 @@ func monitorLoopGen(ctx context.Context, state *app.State, gen int64) {
 				checkSubscription(ctx, state, gen, &subs[idx])
 			}
 		} else {
-			state.Logger.Info("当前无VPS订阅，跳过检查", "vps_monitor")
+			state.Logger.Debug("当前无VPS订阅，跳过检查", "vps_monitor")
 		}
 
 		isRunning = stillMine(gen)
 		if isRunning {
-			state.Logger.Info(fmt.Sprintf("等待 %d 秒后进行下次VPS检查...", interval), "vps_monitor")
+			state.Logger.Debug(fmt.Sprintf("等待 %d 秒后进行下次VPS检查...", interval), "vps_monitor")
 			for i := 0; i < interval; i++ {
 				isRunning = stillMine(gen)
 				if !isRunning {

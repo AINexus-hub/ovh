@@ -168,36 +168,14 @@ func (db *DB) UpsertVPSSubscription(s types.VPSSubscription) error {
 	return nil
 }
 
-// ReplaceVPSSubscriptions 全表覆盖
+var vpsTable = newSnapshotTable("vps_subscriptions", func(r vpsSubRow) string { return r.ID }, "id")
+
 func (db *DB) ReplaceVPSSubscriptions(subs []types.VPSSubscription) error {
-	tx, err := db.Beginx()
+	rows, err := encodeRows(subs, vpsSubToRow)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM vps_subscriptions`); err != nil {
-		return err
-	}
-	for _, s := range subs {
-		r, err := vpsSubToRow(s)
-		if err != nil {
-			return err
-		}
-		_, err = tx.NamedExec(`
-			INSERT INTO vps_subscriptions
-			(id, duration, plan_code, ovh_subsidiary, datacenters, monitor_linux, monitor_windows,
-			 notify_available, notify_unavailable, last_status, history, created_at, auto_order_account_id,
-			 auto_order, quantity, auto_pay, os)
-			VALUES
-			(:id, :duration, :plan_code, :ovh_subsidiary, :datacenters, :monitor_linux, :monitor_windows,
-			 :notify_available, :notify_unavailable, :last_status, :history, :created_at, :auto_order_account_id,
-			 :auto_order, :quantity, :auto_pay, :os)
-		`, r)
-		if err != nil {
-			return fmt.Errorf("insert vps sub %s: %w", s.ID, err)
-		}
-	}
-	return tx.Commit()
+	return vpsTable.replace(db, rows)
 }
 
 // DeleteVPSSubscription 按 id 删

@@ -584,6 +584,7 @@ func main() {
 		api.POST("/ovh/account/credit-code", handlers.RedeemCreditCode(state))
 		api.GET("/ovh/account/default-payment-method", handlers.GetDefaultPaymentMethod(state))
 		api.GET("/ovh/account/email-history", handlers.GetEmailHistory(state))
+		api.POST("/ovh/account/email-history/:id/retrieve-secret", handlers.RetrieveInstallPassword(state))
 		api.GET("/ovh/contact-change-requests", handlers.GetContactChangeRequests(state))
 		api.GET("/ovh/contact-change-requests/:task_id", handlers.GetContactChangeRequestDetail(state))
 		api.POST("/ovh/contact-change-requests/:task_id/accept", handlers.AcceptContactChangeRequest(state))
@@ -687,6 +688,13 @@ func main() {
 	console.Info("Listening", "addr", addr, "auth", enableAuth, "ui", hasUI(), "dataDir", paths.DataDir)
 	state.Logger.Info("已监听 "+addr+",开始对外服务", "system")
 	updater.MarkHealthy(state)
+
+	// 普通日志按时间合并写，空闲时 Flush 不做文件 I/O。退出路径仍同步刷盘。
+	go func() {
+		for range time.Tick(3 * time.Second) {
+			lg.Flush()
+		}
+	}()
 
 	// 后台:每小时清一次过期的 App 配对码(2 分钟有效,留 1 小时缓冲给排查)
 	go func() {

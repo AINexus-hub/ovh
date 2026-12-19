@@ -170,7 +170,7 @@ func RemoveQueueItem(state *app.State) gin.HandlerFunc {
 		}
 		state.Queue = kept
 		state.QueueMu.Unlock()
-		if err := errors.Join(blockErr, state.SaveQueue()); err != nil {
+		if err := errors.Join(blockErr, state.SaveQueueDeletion(id)); err != nil {
 			// 删除没落库 → 重启后这条任务会"复活"并继续抢。必须告诉用户。
 			state.Logger.Error("删除任务后保存队列失败: "+err.Error(), "queue")
 			c.JSON(http.StatusInternalServerError, gin.H{
@@ -250,7 +250,7 @@ func UpdateQueueInterval(state *app.State) gin.HandlerFunc {
 			c.JSON(http.StatusNotFound, gin.H{"status": "error", "error": "任务不存在", "code": "E10FEEC40"})
 			return
 		}
-		if err := state.SaveQueue(); err != nil {
+		if err := state.SaveQueueItem(id); err != nil {
 			state.Logger.Error("改任务间隔后保存队列失败: "+err.Error(), "queue")
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"status": "error",
@@ -350,7 +350,7 @@ func UpdateQueueStatus(state *app.State) gin.HandlerFunc {
 			c.JSON(http.StatusNotFound, gin.H{"status": "error", "error": "任务不存在", "code": "E10FEEC40"})
 			return
 		}
-		if err := errors.Join(blockErr, state.SaveQueue()); err != nil {
+		if err := errors.Join(blockErr, state.SaveQueueItem(id)); err != nil {
 			state.Logger.Error("改任务状态后保存队列失败: "+err.Error(), "queue")
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"status": "error",

@@ -28,33 +28,33 @@ func (db *DB) ListServers() ([]types.ServerPlan, error) {
 	return out, nil
 }
 
-// ReplaceServers 用整套新目录覆盖（refresh-from-OVH 后调用）。
-// 事务内 DELETE + 批量 INSERT。
+type serverRow struct {
+	PlanCode  string `db:"plan_code"`
+	Data      string `db:"data"`
+	UpdatedAt int64  `db:"updated_at"`
+}
+
+// 只更新变化的目录行，第一行记录本轮刷新时间，保持 MAX(updated_at) 的语义。
+var serverSnapshot = func() snapshotTable[serverRow, string] {
+	t := newSnapshotTable("servers", func(r serverRow) string { return r.PlanCode }, "plan_code")
+	// 其他行的旧时间不参与内容比较。
+	t.selectSQL = "SELECT plan_code, data, 0 AS updated_at FROM servers"
+	return t
+}()
+
 func (db *DB) ReplaceServers(plans []types.ServerPlan) error {
-	tx, err := db.Beginx()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM servers`); err != nil {
-		return fmt.Errorf("clear servers: %w", err)
-	}
-	nowMs := time.Now().UnixMilli()
-	stmt, err := tx.Preparex(`INSERT INTO servers(plan_code, data, updated_at) VALUES(?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for _, p := range plans {
+	rows := make([]serverRow, len(plans))
+	for i, p := range plans {
 		raw, err := json.Marshal(p)
 		if err != nil {
 			return fmt.Errorf("marshal server %s: %w", p.PlanCode, err)
 		}
-		if _, err := stmt.Exec(p.PlanCode, string(raw), nowMs); err != nil {
-			return fmt.Errorf("insert server %s: %w", p.PlanCode, err)
-		}
+		rows[i] = serverRow{PlanCode: p.PlanCode, Data: string(raw)}
 	}
-	return tx.Commit()
+	if len(rows) > 0 {
+		rows[0].UpdatedAt = time.Now().UnixMilli()
+	}
+	return serverSnapshot.replace(db, rows)
 }
 
 // ServersUpdatedAt 取最新一次刷新时间（Unix ms），用于缓存信息展示

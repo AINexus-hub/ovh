@@ -3,10 +3,16 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 
-	_ "github.com/mattn/go-sqlite3" // 注册 driver "sqlite3"
+	"github.com/mattn/go-sqlite3" // 注册 driver "sqlite3"
 )
+
+func sqliteBusy(err error) bool {
+	var e sqlite3.Error
+	return errors.As(err, &e) && e.Code == sqlite3.ErrBusy
+}
 
 // driverName mattn/go-sqlite3 注册的 driver 名
 const driverName = "sqlite3"

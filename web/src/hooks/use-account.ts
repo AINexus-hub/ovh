@@ -56,11 +56,25 @@ export interface OrderRecord {
   tax?: { value: number; text: string; currencyCode: string };
 }
 
+export interface InstallInfo {
+  kind: "vps" | "dedicated";
+  host?: string;
+  ipv4?: string;
+  ipv6?: string;
+  user?: string;
+  os?: string;
+  sshPort?: number;
+  rdpPort?: number;
+  rdp?: boolean;
+  region?: "EU" | "US" | "CA";
+}
+
 export interface EmailHistoryEntry {
   id: number;
   date: string;
   subject: string;
   body: string;
+  installation?: InstallInfo;
 }
 
 /**

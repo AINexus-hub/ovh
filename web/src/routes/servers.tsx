@@ -476,8 +476,8 @@ const ServerCard = memo(function ServerCard({
         </div>
 
         {/* 规格 2x2 */}
-        <div className="grid grid-cols-2 gap-2 text-[12px]">
-          <SpecRow icon={<Cpu className="w-3.5 h-3.5" />} text={server.prerelease && server.cpu === "—" ? t("queue.preorderCPUPending") : server.cpu} />
+        <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-2 text-[12px]">
+          <SpecRow icon={<Cpu className="w-3.5 h-3.5" />} text={<ServerCPU server={server} />} />
           <SpecRow icon={<MemoryStick className="w-3.5 h-3.5" />} text={server.memory} />
           <SpecRow icon={<HardDrive className="w-3.5 h-3.5" />} text={server.storage} />
           <SpecRow icon={<Wifi className="w-3.5 h-3.5" />} text={server.bandwidth} />
@@ -525,12 +525,28 @@ const ServerCard = memo(function ServerCard({
   );
 });
 
-/** 单行规格（icon + 文本） */
-function SpecRow({ icon, text }: { icon: React.ReactNode; text: string }) {
+function ServerCPU({ server }: { server: ServerPlan }) {
+  const { t } = useTranslation();
+  const { cpu, cpuCores, cpuThreads } = server;
+  if (server.prerelease && cpu === "—") return t("queue.preorderCPUPending");
+  const counts = [
+    cpuCores && t("servers.spec.cores", { n: cpuCores }),
+    cpuThreads && t("servers.spec.threads", { n: cpuThreads }),
+  ].filter(Boolean).join(" / ");
+  return (
+    <>
+      {cpu}
+      {counts && <span className="block text-xs font-medium tabular-nums text-muted-foreground">{counts}</span>}
+    </>
+  );
+}
+
+/** 列表规格（icon + 文本） */
+function SpecRow({ icon, text }: { icon: React.ReactNode; text: React.ReactNode }) {
   return (
     <div className="flex items-center gap-1.5 min-w-0 text-foreground/80">
       <span className="text-muted-foreground flex-shrink-0">{icon}</span>
-      <span className="truncate" title={text}>{text}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
     </div>
   );
 }
@@ -760,7 +776,7 @@ function DetailContent({
         <div className="flex items-start justify-between gap-3 pr-6">
           <div className="min-w-0">
             <DialogTitle className="font-mono text-xl truncate">{server.planCode}</DialogTitle>
-            <DialogDescription className="truncate mt-0.5">{server.name}</DialogDescription>
+            <DialogDescription className="mt-0.5 [overflow-wrap:anywhere]">{server.name}</DialogDescription>
           </div>
           {server.prerelease ? (
             <Chip tone="warning">{t("queue.preorderAwaitCatalog")}</Chip>
@@ -823,8 +839,8 @@ function DetailContent({
         </div>
 
         {/* 规格 4 卡 */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
-          <SpecCard icon={<Cpu className="w-4 h-4" />} label="CPU" value={server.prerelease && server.cpu === "—" ? t("queue.preorderCPUPending") : server.cpu} />
+        <div className="grid grid-cols-2 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-2.5 sm:gap-3">
+          <SpecCard icon={<Cpu className="w-4 h-4" />} label="CPU" value={<ServerCPU server={server} />} />
           <SpecCard icon={<MemoryStick className="w-4 h-4" />} label={t("servers.spec.memory")} value={server.memory} />
           <SpecCard icon={<HardDrive className="w-4 h-4" />} label={t("servers.spec.storage")} value={server.storage} />
           <SpecCard icon={<Wifi className="w-4 h-4" />} label={t("servers.spec.bandwidth")} value={server.bandwidth} />
@@ -1265,16 +1281,14 @@ export function QueueEditDialog({ editing, onClose, onUnavailable }: { editing: 
 }
 
 
-function SpecCard({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+function SpecCard({ icon, label, value }: { icon: React.ReactNode; label: string; value: React.ReactNode }) {
   return (
-    <div className="border border-border rounded-xl px-3 sm:px-3.5 py-3 flex items-center gap-3 min-w-0">
-      <div className="hidden min-[400px]:flex w-9 h-9 rounded-lg bg-secondary items-center justify-center text-foreground flex-shrink-0">
+    <div className="min-w-0 rounded-xl border border-border px-3 py-2.5">
+      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         {icon}
+        {label}
       </div>
-      <div className="min-w-0">
-        <div className="text-[11px] text-muted-foreground">{label}</div>
-        <div className="text-[13px] font-semibold leading-snug line-clamp-2 break-words min-[400px]:truncate" title={value}>{value}</div>
-      </div>
+      <div className="mt-1 text-[13px] font-semibold leading-snug [overflow-wrap:anywhere]">{value}</div>
     </div>
   );
 }

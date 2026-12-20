@@ -21,8 +21,9 @@ func (f cpuCatalogTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 func TestLoadServerListResolvesProductCPU(t *testing.T) {
 	for _, region := range []struct{ sub, endpoint, suffix string }{{"IE", "ovh-eu", ""}, {"CA", "ovh-ca", ""}, {"US", "ovh-us", "-us"}} {
 		for _, tc := range []struct {
-			name, want string
-			change     func(plan, product, cpu, doc map[string]interface{})
+			name, want     string
+			cores, threads int64
+			change         func(plan, product, cpu, doc map[string]interface{})
 		}{
 			{name: "hardware table wins over names", want: "Intel Xeon E5-1650v4"},
 			{name: "description without pipe", want: "Intel Xeon E5-1650v4", change: func(_, product, cpu, _ map[string]interface{}) {
@@ -30,7 +31,16 @@ func TestLoadServerListResolvesProductCPU(t *testing.T) {
 				product["description"] = "KS-5-B - Intel Xeon E5-1650v4"
 			}},
 			{name: "brand already in model", want: "Intel Xeon E5-1650v4", change: func(_, _, cpu, _ map[string]interface{}) { cpu["model"] = "Intel Xeon E5-1650v4" }},
-			{name: "two physical processors", want: "2x Intel Xeon E5-1650v4", change: func(_, _, cpu, _ map[string]interface{}) { cpu["number"] = 2 }},
+			{name: "Ryzen single processor", want: "AMD Ryzen 5 5600X", cores: 6, threads: 12, change: func(_, _, cpu, _ map[string]interface{}) {
+				cpu["brand"], cpu["model"], cpu["cores"], cpu["threads"] = "AMD", "Ryzen 5 5600X", 6, 12
+			}},
+			{name: "two physical processors", want: "2x Intel Xeon E5-1650v4", cores: 12, threads: 24, change: func(_, _, cpu, _ map[string]interface{}) {
+				cpu["number"], cpu["cores"], cpu["threads"] = 2, 6, 12
+			}},
+			{name: "no thread count", want: "Intel Xeon E5-1650v4", cores: 6, change: func(_, _, cpu, _ map[string]interface{}) {
+				delete(cpu, "number")
+				cpu["cores"] = "6"
+			}},
 			{name: "missing brand", want: "Xeon E5-1650v4", change: func(_, _, cpu, _ map[string]interface{}) { delete(cpu, "brand") }},
 			{name: "string CPU", want: "Intel Xeon E5-1650v4", change: func(_, product, _, _ map[string]interface{}) {
 				product["blobs"] = map[string]interface{}{"technical": map[string]interface{}{"server": map[string]interface{}{"cpu": "Intel Xeon E5-1650v4"}}}
@@ -115,6 +125,9 @@ func TestLoadServerListResolvesProductCPU(t *testing.T) {
 				}
 				if servers[0].CPU != tc.want {
 					t.Fatalf("CPU = %q, want %q", servers[0].CPU, tc.want)
+				}
+				if servers[0].CPUCores != tc.cores || servers[0].CPUThreads != tc.threads {
+					t.Fatalf("got %d cores / %d threads, want %d / %d", servers[0].CPUCores, servers[0].CPUThreads, tc.cores, tc.threads)
 				}
 				if servers[0].Name != plan["invoiceName"] || servers[0].PlanCode != plan["planCode"] || len(servers[0].Datacenters) != 1 {
 					t.Fatal("CPU parsing changed the plan or availability", servers[0])

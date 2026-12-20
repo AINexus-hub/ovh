@@ -6,6 +6,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useTranslation, Trans } from "react-i18next";
 import {
   Cloud,
+  Cpu,
+  MemoryStick,
   Bell,
   BellOff,
   RefreshCw,
@@ -97,6 +99,25 @@ const FALLBACK_MODELS = [
 /** 型号的显示名。目录还没加载时退回 planCode —— 比显示一个猜的名字诚实 */
 function modelLabel(code: string, models?: VPSModel[]): string {
   return models?.find((m) => m.planCode === code)?.name || code;
+}
+
+function VPSModelSpecs({ model }: { model?: VPSModel }) {
+  const { t } = useTranslation();
+  if (!model?.vcpu && !model?.memoryGB) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium tabular-nums">
+      {!!model.vcpu && (
+        <span className="inline-flex items-center gap-1.5">
+          <Cpu className="size-3.5 text-muted-foreground" />{model.vcpu} vCPU
+        </span>
+      )}
+      {!!model.memoryGB && (
+        <span className="inline-flex items-center gap-1.5">
+          <MemoryStick className="size-3.5 text-muted-foreground" />{model.memoryGB} GB {t("servers.spec.memory")}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function VPSMonitorPage() {
@@ -802,6 +823,7 @@ function AddVPSDialog({
                         {m.planCode.endsWith("-eu") ? ` · ${t("vpsMonitor.dialog.euVariant")}`
                           : m.planCode.endsWith("-ca") ? ` · ${t("vpsMonitor.dialog.caVariant")}` : ""}
                       </span>
+                      <VPSModelSpecs model={m} />
                       <span className="block font-mono text-[11px] text-muted-foreground">
                         {m.planCode}{m.price ? ` · ${t("vpsMonitor.dialog.modelPerMonth", { price: m.price })}` : ""}
                       </span>
@@ -809,12 +831,10 @@ function AddVPSDialog({
                   ))}
                 </SelectContent>
               </Select>
-              <div className="mt-1 break-all font-mono text-[11px]">{vpsModel}</div>
-              <p className="text-[11px] text-muted-foreground mt-1">
-                {models.isError
-                  ? t("vpsMonitor.dialog.catalogError")
-                  : t("vpsMonitor.dialog.modelOnSale", { sub: ovhSubsidiary, n: modelList.length })}
-              </p>
+              <div className="mt-2 space-y-1" aria-live="polite">
+                <VPSModelSpecs model={selected} />
+                <div className="break-all font-mono text-[11px] text-muted-foreground">{vpsModel}</div>
+              </div>
             </div>
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1.5">
@@ -838,6 +858,13 @@ function AddVPSDialog({
                   ))}
                 </SelectContent>
               </Select>
+              <p className="mt-2 text-[11px] text-muted-foreground">
+                {models.isError
+                  ? t("vpsMonitor.dialog.catalogError")
+                  : models.isPending
+                    ? t("vpsMonitor.dialog.modelLoading")
+                    : t("vpsMonitor.dialog.modelOnSale", { sub: ovhSubsidiary, n: models.data.models.length })}
+              </p>
               {/* 可选站点是按当前账户的 endpoint 算的。账户没读到时这份列表
                   只是默认值,不是"你这个账户能用的站点" —— 选错站点的症状是
                   永远无货,必须提前说,不能让它看起来像已经按账户过滤过了 */}

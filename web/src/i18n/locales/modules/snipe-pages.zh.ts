@@ -57,6 +57,8 @@ export const snipePagesZh = {
       snipe: "抢购",
     },
     spec: {
+      cores: "{{n}} 核",
+      threads: "{{n}} 线程",
       memory: "内存",
       storage: "硬盘",
       bandwidth: "带宽",

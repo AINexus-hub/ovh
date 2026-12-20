@@ -178,6 +178,8 @@ export interface VPSModel {
   name: string;
   generation: string;
   price?: string;
+  vcpu?: number;
+  memoryGB?: number;
   /** US 站点会把欧洲/加拿大机房的 VPS 以 -eu / -ca 后缀单独卖，同名不同货 */
   location?: string;
   /** 这个型号能装在哪些机房。三个站点取值完全不同 */

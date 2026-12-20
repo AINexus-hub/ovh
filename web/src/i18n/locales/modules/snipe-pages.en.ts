@@ -57,6 +57,8 @@ export const snipePagesEn = {
       snipe: "Snipe",
     },
     spec: {
+      cores: "{{n}} cores",
+      threads: "{{n}} threads",
       memory: "RAM",
       storage: "Storage",
       bandwidth: "Bandwidth",

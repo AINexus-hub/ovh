@@ -787,11 +787,14 @@ func LoadServerList(state *app.State, accountID string) ([]types.ServerPlan, int
 		case map[string]interface{}:
 			product = ref
 		}
+		cpu, cores, threads := productCPU(product)
 		serverInfo := types.ServerPlan{
 			PlanCode:         planCode,
 			Name:             getString(plan, "invoiceName", ""),
 			Description:      getString(plan, "description", ""),
-			CPU:              productCPU(product),
+			CPU:              cpu,
+			CPUCores:         cores,
+			CPUThreads:       threads,
 			Memory:           "N/A",
 			Storage:          "N/A",
 			Bandwidth:        "N/A",

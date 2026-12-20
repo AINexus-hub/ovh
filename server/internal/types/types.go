@@ -259,6 +259,8 @@ type ServerPlan struct {
 	Name             string         `json:"name"`
 	Description      string         `json:"description"`
 	CPU              string         `json:"cpu"`
+	CPUCores         int64          `json:"cpuCores,omitempty"`
+	CPUThreads       int64          `json:"cpuThreads,omitempty"`
 	Memory           string         `json:"memory"`
 	Storage          string         `json:"storage"`
 	Bandwidth        string         `json:"bandwidth"`

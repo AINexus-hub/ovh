@@ -39,6 +39,9 @@ type Model struct {
 	// Price 月付价格,已经是 OVH 格式化好的("€ 8.49" / "$5.35 USD"),
 	// 不自己做货币换算 —— 三个站点币种不同,自己格式化只会格错
 	Price string `json:"price,omitempty"`
+	// 公开目录给出虚拟核数和内存容量，未提供时省略。
+	VCPU     int `json:"vcpu,omitempty"`
+	MemoryGB int `json:"memoryGB,omitempty"`
 	// Location 变体所在地。US 站点会把欧洲/加拿大机房的 VPS 以 -eu / -ca 后缀
 	// 单独作为商品卖,同名不同货
 	Location string `json:"location,omitempty"`
@@ -116,6 +119,7 @@ func vpsCatalogURL(subsidiary string) string {
 // catalogPlan 只取需要的字段。整份目录 200+ 个套餐,全解出来没意义。
 type catalogPlan struct {
 	PlanCode    string `json:"planCode"`
+	Product     string `json:"product"`
 	InvoiceName string `json:"invoiceName"`
 	Blobs       struct {
 		Tags       []string `json:"tags"`
@@ -153,11 +157,40 @@ func fetchModels(subsidiary string) ([]Model, error) {
 			subsidiary, ovh.SubsidiaryRegion(subsidiary), resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
+	return decodeModels(resp.Body, subsidiary)
+}
+
+type vpsSpecs struct {
+	CPU struct {
+		Cores int `json:"cores"`
+	} `json:"cpu"`
+	Memory struct {
+		Size int `json:"size"`
+	} `json:"memory"`
+}
+
+func decodeModels(r io.Reader, subsidiary string) ([]Model, error) {
 	var doc struct {
-		Plans []catalogPlan `json:"plans"`
+		Plans    []catalogPlan `json:"plans"`
+		Products []struct {
+			Name  string `json:"name"`
+			Blobs struct {
+				Technical json.RawMessage `json:"technical"`
+			} `json:"blobs"`
+		} `json:"products"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	if err := json.NewDecoder(r).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("解析 %s 的 VPS 目录失败: %w", subsidiary, err)
+	}
+
+	// 转售和 LZ 套餐的 planCode 与产品名不同，按 plan.product 关联。
+	// 单个产品的可选规格格式异常时，仍保留可订阅的型号列表。
+	specs := make(map[string]vpsSpecs, len(doc.Products))
+	for _, product := range doc.Products {
+		var spec vpsSpecs
+		if product.Name != "" && json.Unmarshal(product.Blobs.Technical, &spec) == nil {
+			specs[product.Name] = spec
+		}
 	}
 
 	out := make([]Model, 0, 16)
@@ -168,7 +201,10 @@ func fetchModels(subsidiary string) ([]Model, error) {
 		if !hasTag(p.Blobs.Tags, "order-funnel:show") {
 			continue
 		}
+		spec := specs[p.Product]
 		out = append(out, Model{
+			VCPU:        max(0, spec.CPU.Cores),
+			MemoryGB:    max(0, spec.Memory.Size),
 			PlanCode:    p.PlanCode,
 			Name:        strings.TrimSpace(p.InvoiceName),
 			Generation:  p.Blobs.Commercial.Line,

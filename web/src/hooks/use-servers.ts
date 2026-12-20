@@ -19,6 +19,8 @@ export interface ServerPlan {
   name: string;
   description?: string;
   cpu: string;
+  cpuCores?: number;
+  cpuThreads?: number;
   memory: string;
   storage: string;
   bandwidth: string;

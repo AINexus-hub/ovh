@@ -256,7 +256,9 @@ export const watchPagesZh = {
       qtyLabel: "下单数量",
       osSectionLabel: "安装系统",
       osDefault: "自动选择 Linux（优先 Debian）",
-      osHint: "仅 {{system}} 补货时自动下单。其他已勾选的系统只发送通知。",
+      osHint: "仅为 {{system}} 下单。其他已勾选的系统只发送通知。",
+      initialOrderHint: "确认添加后立即检查所选机房。已有库存就尝试下单，无货则等待补货。成功一次后停止自动下单。",
+      editOrderHint: "保存修改不会购买已有库存，仅在所选系统补货时尝试下单。",
       autoPay: "下单成功后自动付款",
       autoPayHint:
         "用 OVH 账户的默认支付方式扣款（需先在 OVH 设置好）。不勾则只下单，需要在订单过期前自己付款",

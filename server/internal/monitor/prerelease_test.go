@@ -38,6 +38,7 @@ func TestPrereleaseMonitorDoesNotAlertOrOrderBeforeListing(t *testing.T) {
 		{"other product family", "LT", "25scale01-v1", false, false},
 		// 补货时询价超时/限流:不能因此跳过自动下单
 		{"transient price failure still orders", "PT", "27sysle02-v1", true, true},
+		{"region 500 then recovery", "PT", "27sysle02-v1", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -89,7 +90,11 @@ func TestPrereleaseMonitorDoesNotAlertOrOrderBeforeListing(t *testing.T) {
 			client.Client = &http.Client{Transport: transport}
 			m := New(st)
 			m.priceFn = func(string, string, string, []string, string) price.Result {
-				quotes.Add(1)
+				attempt := quotes.Add(1)
+				if tc.name == "region 500 then recovery" {
+					return price.Result{Success: true, Degraded: attempt == 1, Transient: attempt == 1,
+						DegradedReason: "必填配置 region 设置失败：500", Price: &price.PriceInfo{Prices: map[string]interface{}{"withTax": 30}}}
+				}
 				if tc.transient {
 					return price.Result{Error: "价格校验超过 8 秒未完成", Transient: true}
 				}
@@ -114,11 +119,14 @@ func TestPrereleaseMonitorDoesNotAlertOrOrderBeforeListing(t *testing.T) {
 			for _, value := range states {
 				stock = value
 				m.CheckAvailabilityChange(sub, "issue12")
+				if tc.transient && len(st.Queue) != 1 {
+					t.Fatalf("expected exactly one task from the first poll onward, got %d", len(st.Queue))
+				}
 				// Expire the 100ms shared stock snapshot between observations.
 				time.Sleep(110 * time.Millisecond)
 			}
 			if tc.transient {
-				if alerts.Load() != 1 || quotes.Load() == 0 || len(st.Queue) == 0 || sub.statusSnapshot()["bhs|"+fqn] != "available" {
+				if alerts.Load() != 1 || int(quotes.Load()) != len(states) || sub.statusSnapshot()["bhs|"+fqn] != "available" {
 					t.Fatalf("transient price failure must still alert and auto-order: alerts=%d quotes=%d queue=%d status=%v", alerts.Load(), quotes.Load(), len(st.Queue), sub.statusSnapshot())
 				}
 			} else if tc.listed {

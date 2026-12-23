@@ -554,8 +554,6 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 		}
 
 		notifications := []notification{}
-		// priceUnverified 本轮价格没验成但按有货处理的机房原因,写进有货通知
-		var priceUnverified []string
 
 		for dc, ds := range dcStatusMap {
 			// 状态机(以及落进 lastStatus 的值)只认 available / unavailable /
@@ -574,7 +572,7 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 						// 没验成(超时、网络、429、5xx)不等于不可下单:照常当作有货交给抢购任务,
 						// 任务结账前会自己建车并逐项核对型号、配置、周期与数量。
 						actualStatus = "available"
-						priceUnverified = append(priceUnverified, errStr)
+						priceCheckError = errStr
 						m.state.Logger.Warn(fmt.Sprintf("%s@%s [%s] 价格校验暂时未完成(%s),按有货处理,下单前由抢购任务完整核对",
 							planCode, dc, configDisplay, errStr), "monitor")
 					} else if !okBool {
@@ -740,39 +738,18 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 			}
 		}
 
-		// 价格查询（同一配置只查一次）
-		var priceText, setupText string
-		var priceFetchError string
-		hasAvail := false
-		for _, n := range notifications {
-			if n.changeType == "available" {
-				hasAvail = true
-				break
-			}
-		}
-		if hasAvail {
-			firstDC := ""
-			for _, n := range notifications {
-				if n.changeType == "available" && n.status != "unavailable" {
-					firstDC = n.dc
-					break
-				}
-			}
-			if firstDC != "" {
-				priceText, setupText, priceFetchError = m.getPriceWithTimeout(planCode, firstDC, priceCfg, 30*time.Second)
-				if priceText != "" {
-					m.state.Logger.Debug(fmt.Sprintf("配置 %s 价格获取成功: %s，将在所有通知中复用", configDisplay, priceText), "monitor")
-				} else {
-					m.state.Logger.Warn(fmt.Sprintf("配置 %s 价格获取失败，通知中不包含价格信息", configDisplay), "monitor")
-					if priceFetchError == "" {
-						priceFetchError = "价格接口未返回结果"
-					}
-				}
-			}
-		}
-
 		// 发送有货通知
 		if len(availables) > 0 {
+			// 临时失败不缓存，不为通知再建一次询价车。优先使用同组已通过校验的机房。
+			var priceText, setupText, priceFetchError string
+			for _, n := range availables {
+				if n.priceCheckError != "" {
+					priceFetchError = "价格校验暂时未完成，" + n.priceCheckError + "。自动下单前仍须完整核对购物车"
+					continue
+				}
+				priceText, setupText, priceFetchError = m.getPriceWithTimeout(planCode, n.dc, priceCfg, 30*time.Second)
+				break
+			}
 			m.state.Logger.Info(fmt.Sprintf("准备发送汇总提醒: %s [%s] - %d个机房有货",
 				planCode, configDisplay, len(availables)), "monitor")
 			configInfoWithPrice := copyMap(priceCfg)
@@ -806,23 +783,11 @@ func (m *Monitor) CheckAvailabilityChange(sub *Subscription, traceID string) {
 			if len(availables) > 0 {
 				configTraceForNotif = availables[0].configTraceID
 			}
-			errIfNoPrice := ""
-			if priceText == "" {
-				errIfNoPrice = priceFetchError
-			}
-			if len(priceUnverified) > 0 {
-				note := "价格校验未完成（" + priceUnverified[0] + "），已照常交给抢购任务，下单前会完整核对购物车"
-				if errIfNoPrice != "" {
-					errIfNoPrice += "；" + note
-				} else {
-					errIfNoPrice = note
-				}
-			}
 			if !m.checkCurrent(sub, cfg) {
 				return
 			}
 			m.SendAvailabilityAlertGrouped(planCode, availDCs, configInfoWithPrice, cfg.ServerName,
-				errIfNoPrice, traceID, configTraceForNotif)
+				priceFetchError, traceID, configTraceForNotif)
 
 			entries := make([]HistoryEntry, 0, len(availables))
 			for _, n := range availables {

@@ -314,6 +314,9 @@ type Subscription struct {
 
 // VPSSubscription VPS 监控订阅
 type VPSSubscription struct {
+	// 仅新建时授权当前监控循环购买现货，不写入数据库或接受客户端指定。
+	InitialOrderGeneration int64 `json:"-"`
+
 	Duration           string                   `json:"duration,omitempty"` // 购买时长；空值兼容旧任务，按 1 个月下单。
 	Revision           uint64                   `json:"-"`
 	ID                 string                   `json:"id"`

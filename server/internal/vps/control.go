@@ -1,12 +1,50 @@
 package vps
 
 import (
+	"errors"
 	"maps"
 	"reflect"
 
 	"github.com/ovh-buy/server/internal/app"
 	"github.com/ovh-buy/server/internal/types"
 )
+
+var ErrAlreadySubscribed = errors.New("该VPS套餐已订阅")
+
+// AddSubscription 先持久化再交给监控循环。旧订阅、重启和编辑不获得现货下单授权。
+func AddSubscription(state *app.State, sub types.VPSSubscription) error {
+	if err := state.SaveBlocked("vps_subscriptions"); err != nil {
+		return err
+	}
+	saveSubsMu.Lock()
+	defer saveSubsMu.Unlock()
+	state.VPSSubsMu.Lock()
+	defer state.VPSSubsMu.Unlock()
+	for _, current := range state.VPSSubscriptions {
+		if current.ID == sub.ID || (current.PlanCode == sub.PlanCode && NormalizeSubsidiary(current.OvhSubsidiary) == sub.OvhSubsidiary) {
+			return ErrAlreadySubscribed
+		}
+	}
+	if err := state.DB.UpsertVPSSubscription(sub); err != nil {
+		return err
+	}
+	runningMu.Lock()
+	defer runningMu.Unlock()
+	if sub.AutoOrder && sub.AutoOrderAccountID != "" {
+		sub.InitialOrderGeneration = generation
+		if !running {
+			sub.InitialOrderGeneration++
+		}
+	}
+	state.VPSSubscriptions = append(state.VPSSubscriptions, sub)
+	if running && sub.AutoOrder {
+		select {
+		case loopWake <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
 
 func subscriptionCurrent(state *app.State, snapshot *types.VPSSubscription) bool {
 	state.VPSSubsMu.Lock()

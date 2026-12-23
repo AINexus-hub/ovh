@@ -173,14 +173,14 @@ func (m *Monitor) verifyPriceAvailable(planCode, datacenter string, configInfo m
 		return false, errMsg, transient
 	}
 
-	// degraded = 价格算出来了,但购物车没配成用户要的样子(dedicated_os / region 没设上)。
-	// 同样的配置在 purchase.go 是 fail-fast、在 quick_order 是 400 拒绝入队,
-	// 这里若只看 success 就会"发有货通知 + 触发自动下单",然后订单静默创建失败,
-	// 用户只看到告警、拿不到机器。校验闸门必须跟下单闸门同口径。
+	// 降级报价不能视为验价通过。仅临时失败时，允许抢购任务重新建车核对。
 	if isDegraded, _ := result["degraded"].(bool); isDegraded {
 		reason, _ := result["degradedReason"].(string)
 		if reason == "" {
 			reason = "购物车必填配置未设置成功"
+		}
+		if transient {
+			return false, reason, true
 		}
 		errMsg := "询价结果降级，无法下单：" + reason
 		m.state.Logger.Debug(fmt.Sprintf("价格校验失败: %s@%s - %s", planCode, datacenter, errMsg), "monitor")

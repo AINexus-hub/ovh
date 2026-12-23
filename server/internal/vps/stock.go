@@ -74,6 +74,7 @@ type stockEvent struct {
 }
 
 type stockChanges struct {
+	orderInitial                    bool // 仅新建订阅的首轮授权，不从空基线本身推断
 	initial, available, unavailable []stockEvent
 	orders                          []map[string]interface{}
 }
@@ -143,13 +144,13 @@ func (changes *stockChanges) record(sub *types.VPSSubscription, stock notify.VPS
 		previous = old
 		if inStock {
 			changes.available = append(changes.available, event)
-			if target && sub.AutoOrder {
-				changes.orders = append(changes.orders, map[string]interface{}{"name": name, "code": code, "os": family})
-			}
 		} else {
 			changeType = "unavailable"
 			changes.unavailable = append(changes.unavailable, event)
 		}
+	}
+	if inStock && target && sub.AutoOrder && (seen || changes.orderInitial) {
+		changes.orders = append(changes.orders, map[string]interface{}{"name": name, "code": code, "os": family})
 	}
 	sub.History = append(sub.History, map[string]interface{}{
 		"timestamp": time.Now().Format(time.RFC3339Nano), "datacenter": name, "datacenterCode": code,

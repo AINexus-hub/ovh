@@ -490,9 +490,7 @@ func recordVPSPurchase(state *app.State, sub types.VPSSubscription, dcCode strin
 	return state.SaveHistoryEntry(entry.ID)
 }
 
-// autoOrderOnRestock 补货时自动下单。
-// 只对"从无货变成有货"的机房下单 —— 首次检查发现的存量不算补货,
-// 那可能是一台挂了几个月的订阅刚启动,用户并没打算现在就买。
+// autoOrderOnRestock 处理新建订阅的现货及后续补货，共用同一套防重和结账保护。
 func autoOrderOnRestock(ctx context.Context, state *app.State, sub types.VPSSubscription, dcs []map[string]interface{}) {
 	if !sub.AutoOrder || strings.TrimSpace(sub.AutoOrderAccountID) == "" || ctx.Err() != nil || !subscriptionCurrent(state, &sub) {
 		return

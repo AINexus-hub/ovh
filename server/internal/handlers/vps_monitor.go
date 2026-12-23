@@ -197,16 +197,6 @@ func AddVPSSubscription(state *app.State) gin.HandlerFunc {
 			notifyUnavailable = *body.NotifyUnavailable
 		}
 
-		state.VPSSubsMu.Lock()
-		for _, s := range state.VPSSubscriptions {
-			// 老订阅里可能存着小写/空的子公司,比较前统一归一化,
-			// 免得 "ie" 和 "IE" 被当成两个订阅、对同一份库存重复查两遍
-			if s.PlanCode == body.PlanCode && vps.NormalizeSubsidiary(s.OvhSubsidiary) == body.OvhSubsidiary {
-				state.VPSSubsMu.Unlock()
-				c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "该VPS套餐已订阅", "code": "ED6C28779"})
-				return
-			}
-		}
 		sub := types.VPSSubscription{
 			ID:                 uuid.NewString(),
 			PlanCode:           body.PlanCode,
@@ -229,9 +219,12 @@ func AddVPSSubscription(state *app.State) gin.HandlerFunc {
 		if sub.AutoOrder && sub.Quantity < 1 {
 			sub.Quantity = 1
 		}
-		state.VPSSubscriptions = append(state.VPSSubscriptions, sub)
-		state.VPSSubsMu.Unlock()
-		if !saveVPSSubscriptions(c, state) {
+		if err := vps.AddSubscription(state, sub); err != nil {
+			if errors.Is(err, vps.ErrAlreadySubscribed) {
+				c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": err.Error(), "code": "ED6C28779"})
+			} else {
+				c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": "保存 VPS 订阅失败，未启动该任务: " + err.Error()})
+			}
 			return
 		}
 		state.Logger.Info("添加VPS订阅: "+body.PlanCode+" (subsidiary: "+body.OvhSubsidiary+")", "vps_monitor")

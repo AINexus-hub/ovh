@@ -32,6 +32,7 @@ var (
 	loopWg      *sync.WaitGroup
 	loopContext context.Context
 	loopCancel  context.CancelFunc
+	loopWake    chan struct{} // 合并新建自动下单订阅的唤醒信号
 
 	// TG 健康检查节流。loop 每 5 分钟 verify 一次,失败自停。
 	tgCheckMu   sync.Mutex
@@ -449,8 +450,17 @@ func stillMine(gen int64) bool {
 	return running && generation == gen
 }
 
+func initialOrderAllowed(sub *types.VPSSubscription, gen int64) bool {
+	return sub.AutoOrder && sub.AutoOrderAccountID != "" && sub.Revision == 0 &&
+		gen > 0 && sub.InitialOrderGeneration == gen && len(sub.LastStatus) == 0
+}
+
 func monitorLoopGen(ctx context.Context, state *app.State, gen int64) {
 	state.Logger.Info("VPS监控循环已启动", "vps_monitor")
+	runningMu.Lock()
+	wake := loopWake
+	runningMu.Unlock()
+	var nextRound time.Time
 	for {
 		isRunning := stillMine(gen)
 		if !isRunning {
@@ -462,8 +472,19 @@ func monitorLoopGen(ctx context.Context, state *app.State, gen int64) {
 			break
 		}
 
+		// 提前唤醒只检查新任务，不让频繁添加订阅打乱其他任务的轮询间隔。
+		fullRound := !time.Now().Before(nextRound)
 		state.VPSSubsMu.Lock()
-		subs := cloneSubs(state.VPSSubscriptions)
+		selected := state.VPSSubscriptions
+		if !fullRound {
+			selected = nil
+			for _, sub := range state.VPSSubscriptions {
+				if initialOrderAllowed(&sub, gen) {
+					selected = append(selected, sub)
+				}
+			}
+		}
+		subs := cloneSubs(selected)
 		interval := state.VPSCheckInterval
 		state.VPSSubsMu.Unlock()
 
@@ -480,20 +501,14 @@ func monitorLoopGen(ctx context.Context, state *app.State, gen int64) {
 			state.Logger.Debug("当前无VPS订阅，跳过检查", "vps_monitor")
 		}
 
-		isRunning = stillMine(gen)
-		if isRunning {
-			state.Logger.Debug(fmt.Sprintf("等待 %d 秒后进行下次VPS检查...", interval), "vps_monitor")
-			for i := 0; i < interval; i++ {
-				isRunning = stillMine(gen)
-				if !isRunning {
-					break
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Second):
-				}
-			}
+		if fullRound {
+			nextRound = time.Now().Add(time.Duration(max(1, interval)) * time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-time.After(time.Until(nextRound)):
 		}
 	}
 	state.Logger.Info("VPS监控循环已停止", "vps_monitor")
@@ -542,8 +557,8 @@ func checkSubscription(ctx context.Context, state *app.State, gen int64, sub *ty
 		sub.LastStatus = map[string]string{}
 	}
 	monitoredDCs := sub.Datacenters
-	var changes stockChanges
 	isFirstCheckOverall := len(sub.LastStatus) == 0
+	changes := stockChanges{orderInitial: initialOrderAllowed(sub, gen)}
 	// 勾了机房却一个都没匹配上 = 这条订阅永远不会响。
 	// 不报出来的话它和"这些机房目前无货"表现完全一样:
 	// 界面正常、日志干净、就是永远不动。
@@ -610,30 +625,25 @@ func checkSubscription(ctx context.Context, state *app.State, gen int64, sub *ty
 	}
 	if isFirstCheckOverall && len(changes.initial) > 0 && sub.NotifyAvailable {
 		sendSummaryNotification(state, sub, ovhSub, changes.initial, "initial")
-	} else {
-		if len(changes.available) > 0 && sub.NotifyAvailable {
-			sendSummaryNotification(state, sub, ovhSub, changes.available, "available")
+	} else if len(changes.available) > 0 && sub.NotifyAvailable {
+		sendSummaryNotification(state, sub, ovhSub, changes.available, "available")
+	}
+	// 是否通知不影响购买。新建时有货和后续补货都必须先保存基线。
+	if len(changes.orders) > 0 && sub.AutoOrder {
+		if !current() {
+			return
 		}
-		// 补货了就下单。放在通知之后:先让用户知道有货,
-		// 下单本身要走五六次 OVH 往返,失败了通知也已经发出去了。
-		// 只认"无货→有货"这一种跳变,首次检查发现的存量不算 ——
-		// 那可能是一台挂了几个月的订阅刚启动,用户并没打算现在就买。
-		if len(changes.orders) > 0 && sub.AutoOrder {
-			if !current() {
-				return
-			}
-			if err := saveObservation(state, sub); err != nil {
-				state.Logger.Error("保存 VPS 库存状态失败,跳过自动下单: "+err.Error(), "vps_monitor")
-				Stop(state)
-				return
-			}
-			toOrder := *sub
-			toOrder.OvhSubsidiary = ovhSub
-			autoOrderOnRestock(ctx, state, toOrder, changes.orders)
+		if err := saveObservation(state, sub); err != nil {
+			state.Logger.Error("保存 VPS 库存状态失败,跳过自动下单: "+err.Error(), "vps_monitor")
+			Stop(state)
+			return
 		}
-		if current() && len(changes.unavailable) > 0 && sub.NotifyUnavailable {
-			sendSummaryNotification(state, sub, ovhSub, changes.unavailable, "unavailable")
-		}
+		toOrder := *sub
+		toOrder.OvhSubsidiary = ovhSub
+		autoOrderOnRestock(ctx, state, toOrder, changes.orders)
+	}
+	if current() && len(changes.unavailable) > 0 && sub.NotifyUnavailable {
+		sendSummaryNotification(state, sub, ovhSub, changes.unavailable, "unavailable")
 	}
 
 	if len(sub.History) > 100 {
@@ -675,6 +685,7 @@ func Start(state *app.State) bool {
 	gen := generation
 	ctx, cancel := context.WithCancel(context.Background())
 	loopContext, loopCancel = ctx, cancel
+	loopWake = make(chan struct{}, 1)
 	// 等上一代循环退出:不等的话旧循环正在处理的那个订阅(含下单链)会跑完,
 	// 新循环同时处理同一订阅 → 一次补货两次下单(120s 闸门只挡"已成功",
 	// 首单成交前拦不住)

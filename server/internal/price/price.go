@@ -33,7 +33,7 @@ type Result struct {
 	Price          *PriceInfo `json:"price"`
 	Error          string     `json:"error,omitempty"`
 	// Transient 失败来自超时、网络、429 或 5xx 等暂时性错误,不代表这套配置不能下单。
-	// 监控据此区分「没验成」与「验过、不可下单」;暂时性失败不缓存。
+	// 也适用于 Success=true 的降级报价。只有全部失败均为暂时性时才允许监控交给抢购任务复核。
 	Transient bool                   `json:"transient,omitempty"`
 	Raw       map[string]interface{} `json:"-"`
 }
@@ -102,7 +102,7 @@ func GetInternalCached(state *app.State, accountID, planCode, datacenter string,
 	}
 	internalPriceCache.Unlock()
 	r := GetInternal(state, accountID, planCode, datacenter, options, duration)
-	if !r.Success && r.Transient {
+	if r.Transient {
 		return r // 暂时性失败不缓存,下一次检查重新询价
 	}
 	internalPriceCache.Lock()
@@ -277,14 +277,30 @@ func GetInternal(state *app.State, accountID, planCode, datacenter string, optio
 	if region != "" {
 		configurations = append(configurations, kv{"region", region})
 	}
+	// 无法确定必填 region 或任一明确拒绝，都不能被后面的临时错误覆盖。
+	canRetry := !degraded
+	configPath := fmt.Sprintf("/order/cart/%s/item/%d/configuration", cartID, itemID)
 	for _, cfg := range configurations {
 		body := map[string]interface{}{"label": cfg.label, "value": cfg.value}
-		if err := client.Post(fmt.Sprintf("/order/cart/%s/item/%d/configuration", cartID, itemID), body, nil); err != nil {
+		err := client.Post(configPath, body, nil)
+		// 只重试询价车上的同一项配置一次，不重放加购或结账请求。
+		if canRetry && transientErr(err) {
+			delay := 200 * time.Millisecond
+			var apiErr *ovhsdk.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == 429 {
+				delay = time.Second
+			}
+			state.Logger.Warn(fmt.Sprintf("询价设置 %s 暂时失败，%s 后重试一次: %v", cfg.label, delay, err), "price")
+			time.Sleep(delay)
+			err = client.Post(configPath, body, nil)
+		}
+		if err != nil {
+			canRetry = canRetry && transientErr(err)
 			if cfg.label == "dedicated_datacenter" {
 				// 机房没设上 → 购物车停留在 OVH 默认机房,summary 出来的是"别的机房的价格"。
 				// 把它当成用户请求机房的价格返回会直接误导买不买的决策,必须硬失败。
 				state.Logger.Error(fmt.Sprintf("设置机房 %s 失败: %s，本次询价作废", cfg.value, err.Error()), "price")
-				return Result{Success: false, Error: "无法把购物车配置到指定机房:" + ovh.Explain(err), Transient: transientErr(err)}
+				return Result{Success: false, Error: "无法把购物车配置到指定机房:" + ovh.Explain(err), Transient: canRetry}
 			}
 			// os / region 是 requiredConfiguration 里的必填项,没设上时价格可能仍然算得出来,
 			// 但 purchase.go 对同样的失败是 fail-fast,所以这里标 degraded 让下单闸门拒绝放行。
@@ -314,7 +330,7 @@ func GetInternal(state *app.State, accountID, planCode, datacenter string, optio
 		q.Set("planCode", planCode)
 		if err := client.Get(fmt.Sprintf("/order/cart/%s/eco/options?%s", cartID, q.Encode()), &availableOpts); err != nil {
 			state.Logger.Error("获取 Eco 选项列表失败: "+err.Error(), "price")
-			return Result{Success: false, Error: "获取硬件选项列表失败：" + err.Error(), Transient: transientErr(err)}
+			return Result{Success: false, Error: "获取硬件选项列表失败：" + err.Error(), Transient: canRetry && transientErr(err)}
 		}
 		state.Logger.Debug(fmt.Sprintf("找到 %d 个可用选项", len(availableOpts)), "price")
 		for _, wanted := range orderOptions {
@@ -349,7 +365,7 @@ func GetInternal(state *app.State, accountID, planCode, datacenter string, optio
 			}
 			if err := client.Post(fmt.Sprintf("/order/cart/%s/eco/options", cartID), optPayload, nil); err != nil {
 				state.Logger.Error(fmt.Sprintf("添加选项 %s 失败: %s", matchedPC, err.Error()), "price")
-				return Result{Success: false, Error: "添加硬件选项 " + matchedPC + " 失败：" + err.Error(), Transient: transientErr(err)}
+				return Result{Success: false, Error: "添加硬件选项 " + matchedPC + " 失败：" + err.Error(), Transient: canRetry && transientErr(err)}
 			}
 			addedPlanCodes = append(addedPlanCodes, matchedPC)
 			state.Logger.Debug("成功添加选项: "+matchedPC, "price")
@@ -365,13 +381,13 @@ func GetInternal(state *app.State, accountID, planCode, datacenter string, optio
 
 	// 6. 先按购物车的 itemId 逐项核验实际周期，再从 summary 读取价格明细。
 	if err := orderterm.VerifyCart(context.Background(), client, cartID, itemID, selectedDuration); err != nil {
-		return Result{Error: err.Error(), Transient: transientErr(err) && !errors.Is(err, orderterm.ErrCartPeriod) && !errors.Is(err, orderterm.ErrCartConfiguration)}
+		return Result{Error: err.Error(), Transient: canRetry && transientErr(err) && !errors.Is(err, orderterm.ErrCartPeriod) && !errors.Is(err, orderterm.ErrCartConfiguration)}
 	}
 	// OVH 错误直接返回 success:false。
 	// 之前 Go 静默忽略会导致瞬断时 success:true 但价格全 nil，前端误以为有效价格 0
 	var cartSummary map[string]interface{}
 	if err := client.Get("/order/cart/"+cartID+"/summary", &cartSummary); err != nil {
-		return Result{Success: false, Error: ovh.Explain(err), Transient: transientErr(err)}
+		return Result{Success: false, Error: ovh.Explain(err), Transient: canRetry && transientErr(err)}
 	}
 
 	priceInfo := &PriceInfo{
@@ -467,6 +483,7 @@ func GetInternal(state *app.State, accountID, planCode, datacenter string, optio
 		Options:        addedPlanCodes,
 		Degraded:       degraded,
 		DegradedReason: degradedReason,
+		Transient:      degraded && canRetry,
 		Price:          priceInfo,
 	}
 }

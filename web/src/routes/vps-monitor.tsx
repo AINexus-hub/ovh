@@ -953,6 +953,9 @@ function AddVPSDialog({
 
           {autoOrder && (
             <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">
+                {isEdit ? t("vpsMonitor.dialog.editOrderHint") : t("vpsMonitor.dialog.initialOrderHint")}
+              </p>
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5">
                   {t("vpsMonitor.dialog.accountLabel")}

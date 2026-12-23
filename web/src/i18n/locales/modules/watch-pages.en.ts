@@ -261,7 +261,9 @@ const pack: WatchPagesPack = {
       qtyLabel: "Quantity",
       osSectionLabel: "Operating system",
       osDefault: "Automatic Linux image (Debian preferred)",
-      osHint: "Only {{system}} restocks trigger orders. Other monitored systems trigger notifications only.",
+      osHint: "Only {{system}} is ordered. Other monitored systems trigger notifications only.",
+      initialOrderHint: "Adding this monitor checks the selected datacenters immediately. It will try to order if in stock, otherwise wait for a restock. Auto-order stops after one successful order.",
+      editOrderHint: "Saving changes does not order existing stock. Only a restock of the selected system triggers an order.",
       autoPay: "Pay automatically once the order is placed",
       autoPayHint:
         "Charged to the OVH account's default payment method (set it up in OVH first). If unchecked, the order is placed only and you must pay before it expires",

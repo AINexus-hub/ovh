@@ -187,6 +187,83 @@ func TestInventoryMatchesShortAndLongDatacenterNames(t *testing.T) {
 	}
 }
 
+func TestNewVPSOrderWakesRunningMonitor(t *testing.T) {
+	state := lifecycleState(t)
+	state.VPSCheckInterval = 3600
+	state.VPSSubscriptions = []types.VPSSubscription{{ID: "old", PlanCode: "old", MonitorLinux: true, OvhSubsidiary: "IE"}}
+	original := fetchSubscriptionAvailability
+	defer func() { fetchSubscriptionAvailability = original }()
+	checks := make(chan string, 4)
+	fetchSubscriptionAvailability = func(ctx context.Context, _ *app.State, plan, _, _, _ string) (map[string]interface{}, error) {
+		select {
+		case checks <- plan:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return map[string]interface{}{"datacenters": []interface{}{map[string]interface{}{"code": "DE", "linuxStatus": "out-of-stock"}}}, nil
+	}
+	if !Start(state) {
+		t.Fatal("monitor not started")
+	}
+	defer func() { Stop(state); runningMu.Lock(); wg := loopWg; runningMu.Unlock(); wg.Wait() }()
+	wait := func(want string) {
+		t.Helper()
+		select {
+		case got := <-checks:
+			if got != want {
+				t.Fatalf("checked %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no immediate check for", want)
+		}
+	}
+	wait("old")
+	sub := types.VPSSubscription{ID: "new", PlanCode: "new", OvhSubsidiary: "IE", MonitorLinux: true, AutoOrder: true, AutoOrderAccountID: "eu"}
+	if err := AddSubscription(state, sub); err != nil {
+		t.Fatal(err)
+	}
+	wait("new")
+	if err := AddSubscription(state, sub); err != ErrAlreadySubscribed {
+		t.Fatalf("duplicate: %v", err)
+	}
+}
+
+func TestInitialOrderPermissionNotRestoredOrReused(t *testing.T) {
+	state := lifecycleState(t)
+	sub := types.VPSSubscription{ID: "new", PlanCode: "new", OvhSubsidiary: "IE", MonitorLinux: true, AutoOrder: true, AutoOrderAccountID: "eu"}
+	if err := AddSubscription(state, sub); err != nil {
+		t.Fatal(err)
+	}
+	live := state.VPSSubscriptions[0]
+	gen := live.InitialOrderGeneration
+	if !initialOrderAllowed(&live, gen) {
+		t.Fatal("new subscription was not armed")
+	}
+	stored, err := state.DB.ListVPSSubscriptions()
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("reload: %v %v", stored, err)
+	}
+	if initialOrderAllowed(&stored[0], gen) || initialOrderAllowed(&live, gen+1) {
+		t.Fatal("restart rearmed existing inventory")
+	}
+	live.Revision++
+	if initialOrderAllowed(&live, gen) {
+		t.Fatal("editing rearmed existing inventory")
+	}
+	live.Revision--
+	live.LastStatus = map[string]string{"DE|Linux": "available"}
+	if initialOrderAllowed(&live, gen) {
+		t.Fatal("continuous stock rearmed")
+	}
+	if err := state.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sub.ID, sub.PlanCode = "failed", "failed"
+	if err := AddSubscription(state, sub); err == nil || len(state.VPSSubscriptions) != 1 {
+		t.Fatal("failed subscription published")
+	}
+}
+
 func TestFailedObservationSaveKeepsPreviousBaseline(t *testing.T) {
 	state := lifecycleState(t)
 	state.VPSSubscriptions = []types.VPSSubscription{{ID: "unsaved", LastStatus: map[string]string{"DE": "unavailable"}}}

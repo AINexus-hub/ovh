@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ovh-buy/server/internal/app"
 	"github.com/ovh-buy/server/internal/types"
 )
 
@@ -30,7 +31,10 @@ func TestVPSCheckoutUncertaintyAndCancellation(t *testing.T) {
 		status                                       int
 		response                                     string
 		cancel, invalidOS, annualOnly, deleteAccount bool
+		initial, autoPay, notify                     bool
 	}{
+		{name: "initial with notification", initial: true, notify: true, status: 200, response: `{"orderId":123}`},
+		{name: "initial payment request", initial: true, autoPay: true, status: 200, response: `{"orderId":123}`, deleteAccount: true},
 		{name: "gateway error", status: 504, response: `{"message":"timeout"}`},
 		{name: "missing order ID", status: 200, response: `{}`},
 		{name: "business rejection", status: 400, response: `{"message":"out of stock"}`},
@@ -48,7 +52,15 @@ func TestVPSCheckoutUncertaintyAndCancellation(t *testing.T) {
 			if tc.invalidOS {
 				sub.OS = "Windows unknown"
 			}
-			state.VPSSubscriptions = []types.VPSSubscription{sub}
+			if tc.initial {
+				sub.AutoPay, sub.NotifyAvailable, sub.MonitorLinux = tc.autoPay, tc.notify, true
+				sub.Datacenters = []string{"DE"}
+				if err := AddSubscription(state, sub); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				state.VPSSubscriptions = []types.VPSSubscription{sub}
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var checkouts atomic.Int32
@@ -103,6 +115,13 @@ func TestVPSCheckoutUncertaintyAndCancellation(t *testing.T) {
 					body = `{"itemId":1}`
 				case strings.HasSuffix(path, "/checkout"):
 					checkouts.Add(1)
+					var payload map[string]bool
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						t.Fatal(err)
+					}
+					if pay, ok := payload["autoPayWithPreferredPaymentMethod"]; !ok || pay != tc.autoPay {
+						t.Fatalf("unexpected payment intent: %v", payload)
+					}
 					if tc.deleteAccount {
 						state.AccountsMu.Lock()
 						state.Accounts = nil
@@ -121,8 +140,26 @@ func TestVPSCheckoutUncertaintyAndCancellation(t *testing.T) {
 			}
 			client.Client = &http.Client{Transport: transport}
 			out := Outcome{}
-			if tc.name == "success" || tc.deleteAccount {
-				autoOrderOnRestock(ctx, state, sub, []map[string]interface{}{{"name": "DE", "code": "eu-west-lim"}})
+			if tc.name == "success" || tc.deleteAccount || tc.initial {
+				if tc.initial {
+					originalFetch := fetchSubscriptionAvailability
+					defer func() { fetchSubscriptionAvailability = originalFetch }()
+					fetchSubscriptionAvailability = func(context.Context, *app.State, string, string, string, string) (map[string]interface{}, error) {
+						return map[string]interface{}{"datacenters": []interface{}{map[string]interface{}{"code": "eu-west-lim", "datacenter": "DE", "linuxStatus": "available", "status": "available"}}}, nil
+					}
+					runningMu.Lock()
+					generation++
+					gen := generation
+					running, loopContext, loopCancel = true, ctx, cancel
+					runningMu.Unlock()
+					defer Stop(state)
+					for range 2 {
+						snapshot := cloneSubs(state.VPSSubscriptions)[0]
+						checkSubscription(ctx, state, gen, &snapshot)
+					}
+				} else {
+					autoOrderOnRestock(ctx, state, sub, []map[string]interface{}{{"name": "DE", "code": "eu-west-lim"}})
+				}
 				history, err := state.DB.ListHistory()
 				if err != nil || len(history) != 1 || history[0].OrderID != "123" || history[0].Status != "success" || history[0].Duration != tc.duration {
 					reason := ""
@@ -152,14 +189,14 @@ func TestVPSCheckoutUncertaintyAndCancellation(t *testing.T) {
 				return
 			}
 			uncertain := tc.status == 504 || tc.response == `{}`
-			if out.Uncertain != uncertain || out.Success != (tc.name == "success" || tc.deleteAccount) {
+			if out.Uncertain != uncertain || out.Success != (tc.name == "success" || tc.deleteAccount || tc.initial) {
 				t.Fatalf("wrong outcome: %+v", out)
 			}
 			out = purchaseVPS(ctx, state, sub, "DE")
 			want := int32(1)
 			if tc.status == 400 {
 				want = 2
-			} else if !out.Uncertain && !((tc.name == "success" || tc.deleteAccount) && out.Cancelled) {
+			} else if !out.Uncertain && !((tc.name == "success" || tc.deleteAccount || tc.initial) && out.Cancelled) {
 				t.Fatal("existing checkout was not blocked")
 			}
 			if checkouts.Load() != want {
